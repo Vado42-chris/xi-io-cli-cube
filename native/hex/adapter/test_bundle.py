@@ -413,8 +413,17 @@ class BundleTests(unittest.TestCase):
                 with output.open("xb") as out:
                     out.write(content)
 
-        result = _install_bundle(lock, approved_lock_sha256=digest, env=f.env,
-                                 private_bins=PrivatePort())
+        port = PrivatePort()
+        # Donor 6363914 exposed a post-acquisition recheck that accidentally
+        # discarded private transport context. Check both profile reads use
+        # the exact same authority-bound private port, not public hosts.
+        with patch("child_bundle.load_bundle_profile", wraps=_load_bundle_profile) as reads:
+            result = _install_bundle(lock, approved_lock_sha256=digest, env=f.env,
+                                     private_bins=port)
+        self.assertGreaterEqual(reads.call_count, 2)
+        for call in reads.call_args_list:
+            self.assertIs(call.kwargs.get("private_bins"), port)
+            self.assertIn(call.kwargs.get("allowed_hosts"), (None, frozenset()))
         self.assertEqual(result["receipt_count"], 1)
         self.assertEqual(reads, [locator])
         for item in manifest["payload"]:
