@@ -23,6 +23,7 @@ class PrivateBinsReceivingTests(unittest.TestCase):
             return dict(schema='xiio.release-distribution-lock/v1',product_ref='xiio:sam-law',
                 consumer_ref='hex:aries',release_generation=GEN,approved_lock_sha256=LOCK,
                 lifecycle='DISTRIBUTABLE',adopter_current=True,installed=False,
+                artifact_refs=[URL],manifest_refs=[URL],
                 release_ref='release:1',release_qualification_ref='qual:1',
                 adopter_currentness_ref='current:1',entrypoint_qualification_ref='entry:1')
         def ward(**scope):
@@ -97,6 +98,17 @@ class PrivateBinsReceivingTests(unittest.TestCase):
         with self.assertRaisesRegex(PrivateBinsAcquisitionError,'DESTINATION_OCCUPIED'):
             self.make().fetch(URL,self.path,len(BYTES),approved_lock_sha256=LOCK)
         self.assertEqual(self.path.read_bytes(),b'preserve')
+
+    def test_unlisted_version_refuses_before_ward(self):
+        def unrelated(**kw):
+            row=self.release(**kw)
+            row['artifact_refs']=['bins:resource:other:sha256:'+SHA]
+            row['manifest_refs']=[]
+            return row
+        with self.assertRaisesRegex(PrivateBinsAcquisitionError,'VERSION_NOT_IN_APPROVED_RELEASE'):
+            self.make(release=unrelated).fetch(URL,self.path,len(BYTES),approved_lock_sha256=LOCK)
+        self.assertEqual(self.calls,['release'])
+        self.assertFalse(self.path.exists())
 
     def test_unbound_owner_ports_refuse(self):
         with self.assertRaisesRegex(PrivateBinsAcquisitionError,'OWNER_PORTS_UNBOUND'):
