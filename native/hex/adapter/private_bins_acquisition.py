@@ -66,8 +66,15 @@ class PrivateBinsAcquisition:
         return result
 
     def fetch(self,locator,destination,size,*,approved_lock_sha256=None):
-        self.qualify(approved_lock_sha256)
+        release=self.qualify(approved_lock_sha256)
         resource,version,digest=parse_bins_version(locator)
+        # Even a valid Ward grant cannot authorize bytes absent from the
+        # approved release projection. Bind acquisition to exact version refs.
+        artifact_refs=release.get("artifact_refs")
+        manifest_refs=release.get("manifest_refs")
+        if not isinstance(artifact_refs,list) or not isinstance(manifest_refs,list) or (
+                version not in artifact_refs and version not in manifest_refs):
+            refuse("PRIVATE_BINS_VERSION_NOT_IN_APPROVED_RELEASE")
         if not isinstance(size,int) or isinstance(size,bool) or size<1 or size>256*1024*1024:
             refuse("PRIVATE_BINS_SIZE_INVALID")
         dest=Path(destination)
