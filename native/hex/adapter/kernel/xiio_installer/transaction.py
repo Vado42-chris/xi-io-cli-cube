@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -14,6 +15,7 @@ from typing import Any
 
 from .discovery import xdg_roots
 from .manifest import ProductManifest, SHA256_RE, sha256_file, verify_payload
+from .runtime_activation import _activation_transaction_lock, RuntimeActivationError
 
 
 class TransactionError(RuntimeError):
@@ -31,6 +33,26 @@ class PlanItem:
     expected_mode: int
     existing_mode: int | None
     overwrite: str
+
+
+def _roots_for(env: dict[str, str] | None, application_root: Path | None) -> dict[str, Path]:
+    roots = dict(xdg_roots(env))
+    if application_root is not None:
+        if not application_root.is_absolute():
+            raise TransactionError("application root must be absolute")
+        if application_root.is_symlink() or not application_root.is_dir():
+            raise TransactionError("application root must be an existing non-symlink directory")
+        roots["application"] = application_root
+    # No application root supplied: the "application" scope is absent, so any
+    # manifest row targeting it is refused by _dest_path. No $HOME fallback.
+    return roots
+
+
+def _application_root_identity(application_root: Path | None) -> str | None:
+    if application_root is None:
+        return None
+    resolved = application_root.resolve(strict=True)
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
 
 
 def _dest_path(scope: str, rel: str, roots: dict[str, Path]) -> Path:
@@ -89,9 +111,9 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None) -> list[PlanItem]:
+def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> list[PlanItem]:
     verify_payload(manifest, payload_root)
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
     plan: list[PlanItem] = []
     for entry in manifest.entries:
         dest = _dest_path(entry.destination_scope, entry.destination, roots)
@@ -344,15 +366,16 @@ def _preflight_filesystems(plan: list[PlanItem], roots: dict[str, Path], receipt
     _preflight_explicit_targets(targets)
 
 
-def apply_install(
+def _apply_install_unlocked(
     manifest: ProductManifest,
     payload_root: Path,
     receipt_path: Path,
     env: dict[str, str] | None = None,
     inject_failure_after: int | None = None,
+    application_root: Path | None = None,
 ) -> dict[str, Any]:
-    plan = plan_install(manifest, payload_root, env)
-    roots = xdg_roots(env)
+    plan = plan_install(manifest, payload_root, env, application_root)
+    roots = _roots_for(env, application_root)
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
@@ -441,6 +464,11 @@ def apply_install(
             "channel": manifest.channel,
             "fixture": manifest.fixture,
             "entries": completed,
+            "application_root_sha256": (
+                _application_root_identity(application_root)
+                if any(item.get("destination_scope") == "application" for item in completed)
+                else None
+            ),
             "absolute_paths_redacted": True,
         }
         fd, tmp_name = tempfile.mkstemp(prefix=f".{receipt_path.name}.", suffix=".tmp", dir=receipt_path.parent)
@@ -581,7 +609,7 @@ def _verify_rolled_back(entries: list[dict[str, Any]], roots: dict[str, Path]) -
             raise TransactionError(f"rollback verification failed: {scope}:{destination}")
 
 
-def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
+def _rollback_unlocked(receipt_path: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> None:
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -590,7 +618,14 @@ def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
     entries = receipt.get("entries")
     if not isinstance(entries, list):
         raise TransactionError("rollback receipt entries invalid")
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
+    if any(isinstance(item, dict) and item.get("destination_scope") == "application" for item in entries):
+        expected_root_identity = receipt.get("application_root_sha256")
+        if not isinstance(expected_root_identity, str) or not SHA256_RE.fullmatch(expected_root_identity):
+            raise TransactionError("rollback receipt missing application root identity")
+        observed_root_identity = _application_root_identity(application_root)
+        if observed_root_identity != expected_root_identity:
+            raise TransactionError("rollback application root identity mismatch")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
     if backup_root.is_symlink():
         raise TransactionError("rollback custody path symlink forbidden")
@@ -598,3 +633,132 @@ def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
         raise TransactionError("rollback custody path is not a directory")
     _rollback_completed(entries, backup_root, roots, strict_drift=True)
     _verify_rolled_back(entries, roots)
+
+
+def apply_install(
+    manifest: ProductManifest,
+    payload_root: Path,
+    receipt_path: Path,
+    env: dict[str, str] | None = None,
+    inject_failure_after: int | None = None,
+    application_root: Path | None = None,
+) -> dict[str, Any]:
+    # The same cross-process lock covers payload mutation, receipt publication,
+    # service activation and rollback. Different receipt paths do not isolate
+    # shared installed files or activation pointers.
+    try:
+        with _activation_transaction_lock():
+            return _apply_install_unlocked(
+                manifest,payload_root,receipt_path,env,inject_failure_after,application_root
+            )
+    except RuntimeActivationError as exc:
+        raise TransactionError(str(exc)) from exc
+
+
+def rollback(receipt_path: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> None:
+    try:
+        with _activation_transaction_lock():
+            return _rollback_unlocked(receipt_path,env,application_root)
+    except RuntimeActivationError as exc:
+        raise TransactionError(str(exc)) from exc
+
+
+def apply_and_activate(
+    manifest: ProductManifest,
+    payload_root: Path,
+    receipt_path: Path,
+    profile: "RuntimeProfile",
+    *,
+    grants: list[str],
+    update_policy: str | None,
+    consent_receipt_path: Path,
+    activation_receipt_path: Path,
+    principal_ref: str = "local-user",
+    env: dict[str, str] | None = None,
+    application_root: Path | None = None,
+) -> dict[str, Any]:
+    """One lock spanning payload, activation, and failure rollback.
+
+    Do not compose public apply_install + activate_runtime_profile: each would
+    release the shared lock between stages.
+    """
+    from .runtime_activation import _activate_runtime_profile_unlocked, _atomic_json
+    # Durable marker is not recovery by itself. It prevents a later attempt
+    # from silently overwriting evidence of an interrupted mutation.
+    marker = receipt_path.with_name(receipt_path.name + ".inflight.json")
+    try:
+        with _activation_transaction_lock():
+            if marker.exists() or marker.is_symlink():
+                raise TransactionError("INSTALL_TRANSACTION_RECOVERY_REQUIRED")
+            if receipt_path.exists() or receipt_path.is_symlink():
+                raise TransactionError("INSTALL_RECEIPT_ALREADY_EXISTS")
+            _atomic_json(marker, {
+                "schema":"xiio-installer-inflight/v1",
+                "state":"APPLYING",
+                "receipt_name":receipt_path.name,
+                "activation_receipt_name":activation_receipt_path.name,
+            })
+            try:
+                installed = _apply_install_unlocked(
+                    manifest,payload_root,receipt_path,env,None,application_root
+                )
+            except Exception:
+                # Even a handled payload failure cannot prove that the prior
+                # installed generation and all receipts were restored. Keep
+                # the marker until an independent recovery reader verifies it.
+                _atomic_json(marker, {
+                    "schema":"xiio-installer-inflight/v1",
+                    "state":"APPLY_FAILED_REQUIRES_VERIFICATION",
+                    "receipt_name":receipt_path.name,
+                    "activation_receipt_name":activation_receipt_path.name,
+                })
+                raise
+            except BaseException:
+                # SIGINT/KeyboardInterrupt or termination must not be mistaken
+                # for completed recovery. Leave APPLYING as durable evidence.
+                raise
+            _atomic_json(marker, {
+                "schema":"xiio-installer-inflight/v1",
+                "state":"ACTIVATING",
+                "receipt_name":receipt_path.name,
+                "activation_receipt_name":activation_receipt_path.name,
+            })
+            try:
+                activated = _activate_runtime_profile_unlocked(
+                    profile,grants=grants,update_policy=update_policy,
+                    consent_receipt_path=consent_receipt_path,
+                    activation_receipt_path=activation_receipt_path,
+                    principal_ref=principal_ref,
+                )
+            except BaseException:
+                try:
+                    _rollback_unlocked(receipt_path,env,application_root)
+                except BaseException as rollback_failure:
+                    # Do not leave an ambiguous ACTIVATING marker when a
+                    # handled rollback itself failed. Preserve a distinct
+                    # fail-closed state for recovery diagnostics.
+                    try:
+                        _atomic_json(marker, {
+                            "schema":"xiio-installer-inflight/v1",
+                            "state":"ROLLBACK_FAILED_REQUIRES_RECOVERY",
+                            "receipt_name":receipt_path.name,
+                            "activation_receipt_name":activation_receipt_path.name,
+                        })
+                    except BaseException:
+                        pass  # Existing marker still refuses further mutation.
+                    raise TransactionError(
+                        "INSTALL_ACTIVATION_ROLLBACK_UNVERIFIED_DO_NOT_RETRY"
+                    ) from rollback_failure
+                # Leave a durable marker for independent previous-generation
+                # verification; rollback of bytes alone is not full recovery.
+                _atomic_json(marker, {
+                    "schema":"xiio-installer-inflight/v1",
+                    "state":"ROLLED_BACK_REQUIRES_VERIFICATION",
+                    "receipt_name":receipt_path.name,
+                    "activation_receipt_name":activation_receipt_path.name,
+                })
+                raise
+            marker.unlink()
+            return {"install":installed,"activation":activated}
+    except RuntimeActivationError as exc:
+        raise TransactionError(str(exc)) from exc

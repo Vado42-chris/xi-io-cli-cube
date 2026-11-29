@@ -23,6 +23,7 @@ ALLOWED_PERMISSIONS={
 }
 ALLOWED_UPDATE_POLICIES={"MANUAL","SECURITY_AUTO","MANAGED"}
 SAFE_UNIT=re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
+HEALTH_IDENTITY_KEY=re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
 SHA256=re.compile(r"^[0-9a-f]{64}$")
 RELEASE_GENERATION_SENTINEL="RESOLVE_FROM_RELEASE_LOCK"
 RELEASE_GENERATION=re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
@@ -40,6 +41,8 @@ class RuntimeService:
     activation_permission:str|None
     generation_field:str
     declared_generation:str|None
+    health_schema:str|None
+    health_identity:tuple[tuple[str,str],...]
 
 @dataclass(frozen=True)
 class RuntimeDependency:
@@ -179,7 +182,25 @@ def load_runtime_profile(path:Path,release_generation:str|None=None)->RuntimePro
             raise RuntimeProfileError(f"SERVICE_{i}_GENERATION_FIELD_INVALID")
         declared_raw=row.get("declared_generation")
         declared_generation=_text(declared_raw,f"SERVICE_{i}_DECLARED_GENERATION") if declared_raw is not None else None
-        services.append(RuntimeService(sid,unit,health,required,bool(row.get("required",False)),activation_permission,generation_field,declared_generation))
+        health_schema=None
+        if "health_schema" in row:
+            health_schema_raw=row["health_schema"]
+            if (not isinstance(health_schema_raw,str) or not health_schema_raw or
+                health_schema_raw!=health_schema_raw.strip() or len(health_schema_raw)>192 or
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}",health_schema_raw)):
+                raise RuntimeProfileError(f"SERVICE_{i}_HEALTH_SCHEMA_INVALID")
+            health_schema=health_schema_raw
+        health_identity_raw=row.get("health_identity",{})
+        if not isinstance(health_identity_raw,dict):
+            raise RuntimeProfileError(f"SERVICE_{i}_HEALTH_IDENTITY_INVALID")
+        health_identity=[]
+        for key,value in sorted(health_identity_raw.items()):
+            if (not isinstance(key,str) or not HEALTH_IDENTITY_KEY.fullmatch(key) or
+                not isinstance(value,str) or not value or value!=value.strip() or
+                len(value)>1024 or any(ch in value for ch in ("\r","\n","\0"))):
+                raise RuntimeProfileError(f"SERVICE_{i}_HEALTH_IDENTITY_INVALID")
+            health_identity.append((key,value))
+        services.append(RuntimeService(sid,unit,health,required,bool(row.get("required",False)),activation_permission,generation_field,declared_generation,health_schema,tuple(health_identity)))
     service_by_unit={service.unit:service for service in services}
     for dep in dependencies:
         if dep.expected_unit is None:

@@ -856,9 +856,24 @@ class BundleTests(unittest.TestCase):
 
 
     def test_shared_installer_source_blob_is_exact_not_a_second_kernel(self):
-        source = (HERE / "kernel/xiio_installer/transaction.py").read_bytes()
-        blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
-        self.assertEqual(blob, "32c0be53c51f96bc2b4cd4028a679cb0ddb1e5a2")
+        kernel = HERE / "kernel"
+        pin = json.loads((kernel / "installer-owner-sources.json").read_text())
+        self.assertEqual(pin["owner_repository"], "Vado42-chris/xi-io_installer")
+        self.assertEqual(set(pin["files"]), {
+            "cli.py", "dependency_binding.py", "manifest.py", "private_acquisition.py",
+            "running_generation.py", "runtime_activation.py", "runtime_profile.py", "transaction.py",
+        })
+        for name, value in pin["files"].items():
+            with self.subTest(module=name):
+                source = (kernel / "xiio_installer" / name).read_bytes()
+                self.assertEqual(hashlib.sha256(source).hexdigest(), value["sha256"])
+                blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
+                self.assertEqual(blob, value["git_blob"])
+        from child_bundle import require_application_scope_kernel
+        from xiio_installer.private_acquisition import REQUIRED_ADMISSION_HEADERS
+        require_application_scope_kernel()
+        self.assertEqual(len(REQUIRED_ADMISSION_HEADERS), 7)
+
 
     def test_qualify_entire_bundle_before_first_download_or_install(self):
         f = self.fixture()

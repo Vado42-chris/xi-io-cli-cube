@@ -14,7 +14,7 @@ from .dependency_receipt_verification import verify_dependency_binding_receipt
 from .diagnostics import diagnostic_bundle, evidence_status
 from .observability import OperationJournal, inspect_operation, list_operations
 from .redaction import redact_text
-from .transaction import apply_install, plan_install, rollback
+from .transaction import apply_install, apply_and_activate, plan_install, rollback
 from .consent import SCOPES, authorize, compile_policy, read_receipt, replace_receipt, write_receipt
 from .service_profile import compile_service_activation, load_service_profile
 from .update_request import authorize_update, load_update_request
@@ -55,6 +55,7 @@ def _expected_action(cmd: str) -> str:
         "verify-dependency-binding": "reopen and verify installed dependency binding custody without mutation",
         "verify-runtime-activation": "reopen runtime activation custody and re-probe live service generations without mutation",
         "plan": "compile an installation plan without mutation",
+        "apply-and-activate": "atomically install and activate an explicitly approved runtime",
         "apply": "apply an explicitly approved installation transaction",
         "rollback": "rollback an explicitly approved installation transaction",
         "consent-write": "store explicit local install/update permissions",
@@ -153,11 +154,27 @@ def main(argv: list[str] | None = None) -> int:
     pp = sub.add_parser("plan")
     pp.add_argument("manifest", type=Path)
     pp.add_argument("payload_root", type=Path)
+    pp.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; no default")
     ap = sub.add_parser("apply")
     ap.add_argument("manifest", type=Path)
     ap.add_argument("payload_root", type=Path)
     ap.add_argument("receipt", type=Path)
     ap.add_argument("--approve", action="store_true", help="required for mutation")
+    ap.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; no default")
+    aa = sub.add_parser("apply-and-activate")
+    aa.add_argument("manifest",type=Path)
+    aa.add_argument("payload_root",type=Path)
+    aa.add_argument("receipt",type=Path)
+    aa.add_argument("runtime_profile",type=Path)
+    aa.add_argument("consent_receipt",type=Path)
+    aa.add_argument("activation_receipt",type=Path)
+    aa.add_argument("--application-root",type=Path,default=None)
+    aa.add_argument("--grant",action="append",default=[])
+    aa.add_argument("--update-policy",choices=["MANUAL","SECURITY_AUTO","MANAGED"])
+    aa.add_argument("--principal-ref",default="local-user")
+    aa.add_argument("--release-generation")
+    aa.add_argument("--approve",action="store_true")
+
     vd = sub.add_parser("verify-dependency-binding")
     vd.add_argument("binding_receipt", type=Path)
     vd.add_argument("expected_dependency_id")
@@ -177,9 +194,11 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("expected_owner_repo")
     bp.add_argument("expected_generation")
     bp.add_argument("--descriptor", type=Path, help="separate dependency/runtime descriptor for strict product manifests")
+    bp.add_argument("--application-root", type=Path, default=None, help="explicit root for application-scoped dependency exports; no XDG fallback")
     bp.add_argument("--approve", action="store_true", help="required for dependency installation")
     rp = sub.add_parser("rollback")
     rp.add_argument("receipt", type=Path)
+    rp.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; must match the applied transaction")
     rp.add_argument("--approve", action="store_true", help="required for mutation")
     cp = sub.add_parser("consent-write")
     cp.add_argument("policy", type=Path)
@@ -266,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 70
 
-    approval_required = args.cmd in {"apply", "bind-dependency-manifest", "rollback", "consent-write", "consent-update", "activate-runtime", "revoke-runtime-consent"} or (
+    approval_required = args.cmd in {"apply", "apply-and-activate", "bind-dependency-manifest", "rollback", "consent-write", "consent-update", "activate-runtime", "revoke-runtime-consent"} or (
         args.cmd == "diagnostic-bundle" and args.output is not None
     )
     if approval_required and not args.approve:
@@ -511,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "plan":
             m = load_manifest(args.manifest)
-            plan = plan_install(m, args.payload_root)
+            plan = plan_install(m, args.payload_root, application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "passed",
@@ -525,9 +544,29 @@ def main(argv: list[str] | None = None) -> int:
                 return 70
             print(json.dumps([x.__dict__ for x in plan], indent=2))
             return 0
+        if args.cmd == "apply-and-activate":
+            manifest=load_manifest(args.manifest)
+            profile=load_runtime_profile(args.runtime_profile,release_generation=args.release_generation)
+            result=apply_and_activate(
+                manifest,args.payload_root,args.receipt,profile,
+                grants=args.grant,update_policy=args.update_policy,
+                consent_receipt_path=args.consent_receipt,
+                activation_receipt_path=args.activation_receipt,
+                principal_ref=args.principal_ref,application_root=args.application_root,
+            )
+            finalized=_finish_terminal_or_report_unknown(
+                journal,"passed","payload and runtime activated under one transaction lock",
+                expected_action=expected,execution_result="succeeded",
+                do_not_retry_before_reconcile=True,rollback_eligible=True,
+                changed_resources=_refs_from_items(result["install"].get("entries",[])),
+                details={"kernel_version":__version__},
+            )
+            if not finalized:return 70
+            print(json.dumps(result,indent=2))
+            return 0
         if args.cmd == "apply":
             m = load_manifest(args.manifest)
-            receipt = apply_install(m, args.payload_root, args.receipt)
+            receipt = apply_install(m, args.payload_root, args.receipt, application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "passed",
@@ -548,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             descriptor = json.loads(args.descriptor.read_text(encoding="utf-8")) if args.descriptor is not None else None
             receipt = bind_dependency_manifest(m,args.payload_root,args.install_receipt,args.binding_receipt,
                 expected_dependency_id=args.expected_dependency_id,expected_owner_repo=args.expected_owner_repo,expected_generation=args.expected_generation,
-                descriptor=descriptor)
+                descriptor=descriptor,application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(journal,"passed","dependency manifest installed and runtime exports independently rebound",
                 expected_action=expected,execution_result="succeeded",do_not_retry_before_reconcile=True,
                 changed_resources=[{"kind":"dependency_binding_receipt","path":redact_text(str(args.binding_receipt))}],rollback_eligible=True,
@@ -557,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(receipt,indent=2));return 0
         if args.cmd == "rollback":
             changed = _receipt_refs(args.receipt)
-            rollback(args.receipt)
+            rollback(args.receipt, application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "rolled_back",

@@ -4,8 +4,7 @@ from pathlib import Path
 from typing import Any
 from .discovery import xdg_roots
 from .manifest import ProductManifest,sha256_file
-from .transaction import apply_install,TransactionError
-from .transaction import xdg_roots as transaction_xdg_roots
+from .transaction import apply_install,TransactionError,_roots_for
 SHA1=re.compile(r"^[0-9a-f]{40}$");SHA256=re.compile(r"^[0-9a-f]{64}$")
 class DependencyBindingError(RuntimeError): pass
 def _dep(manifest:ProductManifest,descriptor:dict[str,Any]|None=None)->tuple[str,str,str,dict[str,Any]]:
@@ -24,14 +23,18 @@ def _dep(manifest:ProductManifest,descriptor:dict[str,Any]|None=None)->tuple[str
   key=(str(value.get("destination_scope","")),str(value.get("destination","")))
   if key not in payload: raise DependencyBindingError("DEPENDENCY_RUNTIME_EXPORT_NOT_IN_PAYLOAD")
  return dependency_id,owner_repo,generation,exports
-def bind_dependency_manifest(manifest:ProductManifest,payload_root:Path,install_receipt:Path,binding_receipt:Path,*,expected_dependency_id:str,expected_owner_repo:str,expected_generation:str,env:dict[str,str]|None=None,descriptor:dict[str,Any]|None=None)->dict[str,Any]:
+def _export_root(roots:dict[str,Path],scope:str)->Path:
+ if scope not in roots: raise DependencyBindingError("DEPENDENCY_APPLICATION_ROOT_REQUIRED" if scope=="application" else "DEPENDENCY_EXPORT_SCOPE_UNKNOWN")
+ return roots[scope]
+
+def bind_dependency_manifest(manifest:ProductManifest,payload_root:Path,install_receipt:Path,binding_receipt:Path,*,expected_dependency_id:str,expected_owner_repo:str,expected_generation:str,env:dict[str,str]|None=None,descriptor:dict[str,Any]|None=None,application_root:Path|None=None)->dict[str,Any]:
  dep,owner,generation,exports=_dep(manifest,descriptor)
  if dep!=expected_dependency_id or owner!=expected_owner_repo or generation!=expected_generation: raise DependencyBindingError("DEPENDENCY_BINDING_EXPECTATION_MISMATCH")
  if binding_receipt.exists() or binding_receipt.is_symlink(): raise DependencyBindingError("DEPENDENCY_BINDING_RECEIPT_OCCUPIED")
- install=apply_install(manifest,payload_root,install_receipt,env)
- roots=xdg_roots(env);projected={};fields={}
+ install=apply_install(manifest,payload_root,install_receipt,env,application_root=application_root)
+ roots=_roots_for(env,application_root);projected={};fields={}
  for name,value in exports.items():
-  scope=value["destination_scope"];rel=value["destination"];target=roots[scope]/rel
+  scope=value["destination_scope"];rel=value["destination"];target=_export_root(roots,scope)/rel
   entry=next(e for e in manifest.entries if e.destination_scope==scope and e.destination==rel)
   if target.is_symlink() or not target.is_file() or sha256_file(target)!=entry.sha256: raise DependencyBindingError("DEPENDENCY_RUNTIME_EXPORT_READBACK_MISMATCH")
   projected[name]={"destination_scope":scope,"destination":rel,"sha256":entry.sha256,"mode":f"{entry.mode:04o}"}
@@ -43,7 +46,7 @@ def bind_dependency_manifest(manifest:ProductManifest,payload_root:Path,install_
  return receipt
 
 
-def compile_dependency_binding_receipt(manifest:ProductManifest,install_receipt:dict[str,Any],env:dict[str,str]|None=None,release_receipt_path:Path|None=None,*,binding_receipt_path:Path|None=None,descriptor:dict[str,Any]|None=None)->dict[str,Any]:
+def compile_dependency_binding_receipt(manifest:ProductManifest,install_receipt:dict[str,Any],env:dict[str,str]|None=None,release_receipt_path:Path|None=None,*,binding_receipt_path:Path|None=None,descriptor:dict[str,Any]|None=None,application_root:Path|None=None)->dict[str,Any]:
     dependency_id,owner,generation,exports=_dep(manifest,descriptor)
     if binding_receipt_path is None: raise DependencyBindingError("DEPENDENCY_BINDING_RECEIPT_PATH_REQUIRED")
     binding_path=Path(binding_receipt_path).resolve()
@@ -51,7 +54,7 @@ def compile_dependency_binding_receipt(manifest:ProductManifest,install_receipt:
         raise DependencyBindingError("DEPENDENCY_BINDING_INSTALL_RECEIPT_MISMATCH")
     entries={(e.destination_scope,e.destination):e for e in manifest.entries}
     installed={(e.get("destination_scope"),e.get("destination")):e for e in install_receipt.get("entries",[]) if isinstance(e,dict)}
-    roots=transaction_xdg_roots(env);fields={};projected={}
+    roots=_roots_for(env,application_root);fields={};projected={}
     release_path=None
     if release_receipt_path is not None:
         release_path=Path(release_receipt_path)
@@ -64,7 +67,7 @@ def compile_dependency_binding_receipt(manifest:ProductManifest,install_receipt:
         row=installed[key];expected=entries[key]
         if row.get("installed_sha256")!=expected.sha256 or row.get("installed_mode")!=expected.mode:
             raise DependencyBindingError("DEPENDENCY_BINDING_EXPORT_READBACK_MISMATCH:"+name)
-        target=roots[scope]/destination
+        target=_export_root(roots,scope)/destination
         if target.is_symlink() or not target.is_file(): raise DependencyBindingError("DEPENDENCY_BINDING_EXPORT_FILE_MISSING:"+name)
         # The install receipt records a past observation, not current file custody.
         if (target.stat().st_mode & 0o777) != expected.mode or sha256_file(target) != expected.sha256:
