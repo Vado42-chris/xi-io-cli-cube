@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-ALLOWED_SCOPES = {"xdg_config", "xdg_data", "xdg_state", "xdg_cache"}
+ALLOWED_SCOPES = {"xdg_config", "xdg_data", "xdg_state", "xdg_cache", "application"}
 ALLOWED_CHANNELS = {"stable", "rc", "beta", "alpha", "fixture"}
 
 class ManifestError(ValueError):

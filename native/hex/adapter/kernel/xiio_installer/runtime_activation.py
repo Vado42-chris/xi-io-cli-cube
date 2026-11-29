@@ -6,6 +6,8 @@ import os
 import subprocess
 import tempfile
 import re
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
@@ -85,6 +87,50 @@ def _materialize_dependency(dep)->None:
         if run.returncode!=0:
             raise RuntimeActivationError("RUNTIME_DEPENDENCY_MATERIALIZATION_FAILED:"+dep.dependency_id)
 
+@contextmanager
+def _activation_transaction_lock():
+    """Serialize shared user-systemd activation, receipts and rollback.
+
+    A single lock per XDG state root is intentional: distinct product/profile
+    receipts can still target the same user service and activation state.
+    """
+    if os.name != "posix":
+        raise RuntimeActivationError("ACTIVATION_LOCK_PLATFORM_UNSUPPORTED")
+    import fcntl
+    state=Path(os.environ.get("XDG_STATE_HOME") or (Path.home()/".local/state"))
+    directory=state/"xi-io"/"installer"
+    # Refuse redirected parent components, not only the final lock path.
+    for parent in (state,state/"xi-io",directory):
+        if parent.is_symlink():
+            raise RuntimeActivationError("ACTIVATION_LOCK_DIRECTORY_UNTRUSTED")
+    directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+    for parent in (state,state/"xi-io",directory):
+        if parent.is_symlink() or not parent.is_dir():
+            raise RuntimeActivationError("ACTIVATION_LOCK_DIRECTORY_UNTRUSTED")
+    lock=directory/"runtime-activation.lock"
+    flags=os.O_CREAT|os.O_RDWR|os.O_CLOEXEC
+    if hasattr(os,"O_NOFOLLOW"):
+        flags|=os.O_NOFOLLOW
+    try:
+        fd=os.open(lock,flags,0o600)
+    except OSError as exc:
+        raise RuntimeActivationError("ACTIVATION_LOCK_UNAVAILABLE") from exc
+    try:
+        mode=os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or os.fstat(fd).st_uid!=os.getuid():
+            raise RuntimeActivationError("ACTIVATION_LOCK_UNTRUSTED")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeActivationError("ACTIVATION_TRANSACTION_BUSY") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fd,fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def activate_runtime_profile(
     profile:RuntimeProfile,
     *,
@@ -94,10 +140,35 @@ def activate_runtime_profile(
     activation_receipt_path:Path,
     principal_ref:str="local-user",
 )->dict[str,Any]:
+    with _activation_transaction_lock():
+        return _activate_runtime_profile_unlocked(
+            profile,grants=grants,update_policy=update_policy,
+            consent_receipt_path=consent_receipt_path,
+            activation_receipt_path=activation_receipt_path,
+            principal_ref=principal_ref,
+        )
+
+
+def _activate_runtime_profile_unlocked(
+    profile:RuntimeProfile,
+    *,
+    grants:list[str],
+    update_policy:str|None,
+    consent_receipt_path:Path,
+    activation_receipt_path:Path,
+    principal_ref:str="local-user",
+)->dict[str,Any]:
     consent=compile_user_consent(profile,grants=grants,update_policy=update_policy,principal_ref=principal_ref)
+    for receipt_path,code in (
+        (consent_receipt_path,"CONSENT_RECEIPT_PATH_ALREADY_EXISTS"),
+        (activation_receipt_path,"ACTIVATION_RECEIPT_PATH_ALREADY_EXISTS"),
+    ):
+        if receipt_path.exists() or receipt_path.is_symlink():
+            raise RuntimeActivationError(code)
     allowed=set(consent["permissions"])
     roots_env=os.environ.copy()
     state_home=Path(roots_env.get("XDG_STATE_HOME") or (Path.home()/".local/state"))
+    dependency_evidence=[]
     for dep in profile.dependencies:
         if dep.required_for_permissions and not set(dep.required_for_permissions).intersection(allowed):
             continue
@@ -114,6 +185,19 @@ def activate_runtime_profile(
                 raise RuntimeActivationError("RUNTIME_DEPENDENCY_BINDING_UNVERIFIED:"+dep.dependency_id) from exc
             if receipt.get("state")!="VERIFIED" or receipt.get("custody_verified") is not True:
                 raise RuntimeActivationError("RUNTIME_DEPENDENCY_BINDING_UNVERIFIED:"+dep.dependency_id)
+            binding_sha256=str(receipt.get("binding_sha256") or "").strip()
+            if not re.fullmatch(r"[0-9a-f]{64}",binding_sha256):
+                raise RuntimeActivationError("RUNTIME_DEPENDENCY_BINDING_DIGEST_UNVERIFIED:"+dep.dependency_id)
+            dependency_evidence.append({
+                "dependency_id":dep.dependency_id,
+                "owner_repo":dep.owner_repo,
+                "accepted_generation":dep.accepted_generation,
+                "materializer":dep.materializer,
+                "expected_unit":dep.expected_unit,
+                "state":"VERIFIED_BINDING_RECEIPT",
+                "binding_sha256":binding_sha256,
+                "custody_verified":True,
+            })
             continue
         if dep.expected_unit is None:
             raise RuntimeActivationError("RUNTIME_DEPENDENCY_UNIT_REQUIRED:"+dep.dependency_id)
@@ -123,6 +207,16 @@ def activate_runtime_profile(
             unit=_run(["systemctl","--user","cat",dep.expected_unit],timeout=5)
         if unit.returncode!=0:
             raise RuntimeActivationError("RUNTIME_DEPENDENCY_NOT_INSTALLED:"+dep.dependency_id)
+        dependency_evidence.append({
+            "dependency_id":dep.dependency_id,
+            "owner_repo":dep.owner_repo,
+            "accepted_generation":dep.accepted_generation,
+            "materializer":dep.materializer,
+            "expected_unit":dep.expected_unit,
+            "state":"UNIT_PRESENT_NO_BINDING_RECEIPT",
+            "binding_sha256":None,
+            "custody_verified":False,
+        })
     selected=[]
     for service in profile.services:
         if not set(service.required_permissions).issubset(allowed):
@@ -138,29 +232,45 @@ def activate_runtime_profile(
     pre={}
     for service in selected:
         r=_run(["systemctl","--user","is-active",service.unit],timeout=5)
+        observed=r.stdout.strip()
+        # Unknown service state must not be treated as an inactive unit that
+        # this transaction can safely stop after a failed activation.
+        if not ((r.returncode==0 and observed=="active") or
+                (r.returncode==3 and observed in ("inactive","failed"))):
+            raise RuntimeActivationError("SERVICE_PREACTIVATION_STATE_UNVERIFIED:"+service.service_id)
         pre[service.unit]={
-            "active":r.returncode==0 and r.stdout.strip()=="active",
-            "state":r.stdout.strip() or "unknown",
+            "active":r.returncode==0,
+            "state":observed,
         }
 
     activated=[]
+    attempted_starts=[]
     try:
         reload_result=_run(["systemctl","--user","daemon-reload"],timeout=10)
         if reload_result.returncode!=0:
             raise RuntimeActivationError("USER_SYSTEMD_RELOAD_FAILED")
         for service in selected:
-            enable=_run(["systemctl","--user","enable","--now",service.unit],timeout=20)
-            if enable.returncode!=0:
-                raise RuntimeActivationError("SERVICE_ENABLE_START_FAILED:"+service.service_id)
+            # Starting a service is a distinct effect from observing an already
+            # active dependency. Never manufacture a START effect when preflight
+            # already proved the unit active; just verify its current health below.
+            if not pre.get(service.unit,{}).get("active",False):
+                # Runtime activation owns START only. ENABLE_AUTOSTART requires a
+                # separate explicit effect contract and is never smuggled here.
+                # Track the attempted effect before invoking systemd: a start can
+                # mutate state even when the command, health or generation check fails.
+                attempted_starts.append(service.unit)
+                start=_run(["systemctl","--user","start",service.unit],timeout=20)
+                if start.returncode!=0:
+                    raise RuntimeActivationError("SERVICE_START_FAILED:"+service.service_id)
             state=_run(["systemctl","--user","is-active",service.unit],timeout=5)
             if state.returncode!=0 or state.stdout.strip()!="active":
                 raise RuntimeActivationError("SERVICE_NOT_ACTIVE:"+service.service_id)
             health=_probe(service.health_url)
             try:
-                generation_readback=verify_running_generation(declared_generation=service.declared_generation or profile.generation,health=health,generation_field=service.generation_field)
+                generation_readback=verify_running_generation(declared_generation=service.declared_generation or profile.generation,health=health,generation_field=service.generation_field,expected_health_schema=service.health_schema,expected_health_identity=dict(service.health_identity))
             except RunningGenerationError as exc:
                 raise RuntimeActivationError(str(exc)) from exc
-            activated.append({
+            activated_row={
                 "service_id":service.service_id,
                 "unit":service.unit,
                 "health_url":service.health_url,
@@ -169,38 +279,70 @@ def activate_runtime_profile(
                 "declared_component_generation":service.declared_generation or profile.generation,
                 "generation_readback":generation_readback,
                 "active":True,
-            })
-    except Exception:
-        for row in reversed(activated):
-            unit=row["unit"]
-            if not pre.get(unit,{}).get("active",False):
-                _run(["systemctl","--user","disable","--now",unit],timeout=15)
-        raise
+            }
+            if service.health_schema is not None:
+                activated_row["health_schema"]=service.health_schema
+            if service.health_identity:
+                activated_row["health_identity"]=dict(service.health_identity)
+            activated.append(activated_row)
 
-    receipt={
-        "schema":"xiio-installer-runtime-activation-receipt-v1",
-        "profile_id":profile.profile_id,
-        "profile_generation":profile.generation,
-        "product_id":profile.product_id,
-        "consent_ref":consent["consent_ref"],
-        "permissions":consent["permissions"],
-        "update_policy":consent["update_policy"],
-        "services":activated,
-        "readback_verified":all(row["active"] and row["generation_readback"]["state"]=="CURRENT" for row in activated),
-        "provider_effect":False,
-        "hard":[
-            "RUNTIME_PROFILE!=GENERAL_MACHINE_AUTHORITY",
-            "CONSENT!=REMOTE_EFFECT_AUTHORITY",
-            "SERVICE_STARTED!=SERVICE_QUALIFIED_FOR_EXTERNAL_EFFECT",
-            "CENTRAL_UPDATE_REQUEST!=LOCAL_EFFECT_AUTHORITY",
-        ],
-    }
-    _atomic_json(consent_receipt_path,consent)
-    _atomic_json(activation_receipt_path,receipt)
-    readback=json.loads(activation_receipt_path.read_text(encoding="utf-8"))
-    if readback!=receipt:
-        raise RuntimeActivationError("ACTIVATION_RECEIPT_READBACK_MISMATCH")
-    return receipt
+        receipt={
+            "schema":"xiio-installer-runtime-activation-receipt-v1",
+            "profile_id":profile.profile_id,
+            "profile_generation":profile.generation,
+            "product_id":profile.product_id,
+            "consent_ref":consent["consent_ref"],
+            "permissions":consent["permissions"],
+            "update_policy":consent["update_policy"],
+            "dependencies":dependency_evidence,
+            "services":activated,
+            "readback_verified":all(row["active"] and row["generation_readback"]["state"]=="CURRENT" for row in activated),
+            "provider_effect":False,
+            "hard":[
+                "RUNTIME_PROFILE!=GENERAL_MACHINE_AUTHORITY",
+                "CONSENT!=REMOTE_EFFECT_AUTHORITY",
+                "SERVICE_STARTED!=SERVICE_QUALIFIED_FOR_EXTERNAL_EFFECT",
+                "CENTRAL_UPDATE_REQUEST!=LOCAL_EFFECT_AUTHORITY",
+            ],
+        }
+        _atomic_json(consent_receipt_path,consent)
+        _atomic_json(activation_receipt_path,receipt)
+        readback=json.loads(activation_receipt_path.read_text(encoding="utf-8"))
+        if readback!=receipt:
+            raise RuntimeActivationError("ACTIVATION_RECEIPT_READBACK_MISMATCH")
+        return receipt
+    except Exception as activation_error:
+        cleanup_failures=[]
+        for unit in reversed(attempted_starts):
+            if not pre.get(unit,{}).get("active",False):
+                # Roll back only the START effect owned by this transaction.
+                # Never mutate pre-existing enablement state.
+                try:
+                    stopped=_run(["systemctl","--user","stop",unit],timeout=15)
+                    if stopped.returncode!=0:
+                        cleanup_failures.append(unit)
+                        continue
+                    restored=_run(["systemctl","--user","is-active",unit],timeout=5)
+                    if restored.returncode==0 or restored.stdout.strip()!="inactive":
+                        cleanup_failures.append(unit)
+                except Exception:
+                    cleanup_failures.append(unit)
+        # Receipt finalization is part of the same activation transaction.
+        # These paths were proven absent before START, so only this attempt can
+        # have created them. Remove partial evidence before reporting rollback.
+        for receipt_path in (activation_receipt_path,consent_receipt_path):
+            try:
+                if receipt_path.is_symlink():
+                    cleanup_failures.append(str(receipt_path))
+                elif receipt_path.exists():
+                    receipt_path.unlink()
+            except OSError:
+                cleanup_failures.append(str(receipt_path))
+        if cleanup_failures:
+            # An attempted stop or receipt cleanup is not an independently
+            # verified reversal. Preserve the originating failure as cause.
+            raise RuntimeActivationError("SERVICE_START_CLEANUP_UNVERIFIED_DO_NOT_RETRY") from activation_error
+        raise
 
 
 def verify_runtime_activation_receipt(
@@ -243,6 +385,73 @@ def verify_runtime_activation_receipt(
         raise RuntimeActivationError("RUNTIME_ACTIVATION_RECEIPT_IDENTITY_MISMATCH")
     if receipt.get("readback_verified") is not True or receipt.get("provider_effect") is not False:
         raise RuntimeActivationError("RUNTIME_ACTIVATION_RECEIPT_NOT_VERIFIED")
+    dependency_rows=receipt.get("dependencies",[])
+    if not isinstance(dependency_rows,list):
+        raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCIES_ARRAY_REQUIRED")
+    verified_dependencies=[]
+    seen_dependencies=set()
+    state_home=Path(os.environ.get("XDG_STATE_HOME") or (Path.home()/".local/state"))
+    for index,row in enumerate(dependency_rows):
+        if not isinstance(row,dict):
+            raise RuntimeActivationError(f"RUNTIME_ACTIVATION_DEPENDENCY_{index}_OBJECT_REQUIRED")
+        dependency_id=str(row.get("dependency_id") or "").strip()
+        owner_repo=str(row.get("owner_repo") or "").strip()
+        accepted_generation=str(row.get("accepted_generation") or "").strip()
+        materializer=str(row.get("materializer") or "").strip()
+        state=str(row.get("state") or "").strip()
+        if (not dependency_id or dependency_id in seen_dependencies or not owner_repo or
+            not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",accepted_generation) or not materializer):
+            raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_IDENTITY_INVALID")
+        seen_dependencies.add(dependency_id)
+        expected_unit=row.get("expected_unit")
+        if expected_unit is not None:
+            if not isinstance(expected_unit,str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service",expected_unit):
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_UNIT_INVALID")
+        if state=="VERIFIED_BINDING_RECEIPT":
+            binding_sha256=str(row.get("binding_sha256") or "").strip()
+            if not re.fullmatch(r"[0-9a-f]{64}",binding_sha256) or row.get("custody_verified") is not True:
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_BINDING_INVALID")
+            binding_path=state_home/"xi-io/installer/dependencies"/(dependency_id+".binding.json")
+            try:
+                binding=verify_dependency_binding_receipt(
+                    binding_path,
+                    expected_dependency_id=dependency_id,
+                    expected_owner_repo=owner_repo,
+                    expected_generation=accepted_generation,
+                )
+            except (DependencyReceiptVerificationError,OSError,ValueError) as exc:
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_BINDING_UNVERIFIED:"+dependency_id) from exc
+            if (binding.get("state")!="VERIFIED" or binding.get("custody_verified") is not True or
+                binding.get("binding_sha256")!=binding_sha256):
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_BINDING_DRIFT:"+dependency_id)
+            verified_dependencies.append({
+                "dependency_id":dependency_id,
+                "owner_repo":owner_repo,
+                "accepted_generation":accepted_generation,
+                "materializer":materializer,
+                "expected_unit":expected_unit,
+                "state":"VERIFIED_BINDING_RECEIPT",
+                "binding_sha256":binding_sha256,
+                "custody_verified":True,
+            })
+        elif state=="UNIT_PRESENT_NO_BINDING_RECEIPT":
+            if expected_unit is None or row.get("binding_sha256") is not None or row.get("custody_verified") is not False:
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_UNIT_EVIDENCE_INVALID")
+            unit=_run(["systemctl","--user","cat",expected_unit],timeout=5)
+            if unit.returncode!=0:
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_UNIT_NOT_CURRENT:"+dependency_id)
+            verified_dependencies.append({
+                "dependency_id":dependency_id,
+                "owner_repo":owner_repo,
+                "accepted_generation":accepted_generation,
+                "materializer":materializer,
+                "expected_unit":expected_unit,
+                "state":"UNIT_PRESENT_NO_BINDING_RECEIPT",
+                "binding_sha256":None,
+                "custody_verified":False,
+            })
+        else:
+            raise RuntimeActivationError("RUNTIME_ACTIVATION_DEPENDENCY_STATE_INVALID")
     rows=receipt.get("services")
     if not isinstance(rows,list):
         raise RuntimeActivationError("RUNTIME_ACTIVATION_SERVICES_ARRAY_REQUIRED")
@@ -273,12 +482,29 @@ def verify_runtime_activation_receipt(
         generation_field=str(stored.get("generation_field") or "").strip()
         if not generation_field or stored.get("declared_generation")!=declared or stored.get("running_generation")!=declared:
             raise RuntimeActivationError("RUNTIME_ACTIVATION_GENERATION_READBACK_MISMATCH")
+        health_schema=None
+        if "health_schema" in row:
+            health_schema=row["health_schema"]
+            if not isinstance(health_schema,str) or not health_schema or health_schema!=health_schema.strip():
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_HEALTH_SCHEMA_INVALID")
+        health_identity={}
+        if "health_identity" in row:
+            raw_identity=row["health_identity"]
+            if not isinstance(raw_identity,dict) or not raw_identity:
+                raise RuntimeActivationError("RUNTIME_ACTIVATION_HEALTH_IDENTITY_INVALID")
+            for key,value in raw_identity.items():
+                if (not isinstance(key,str) or not key or not isinstance(value,str) or
+                    not value or value!=value.strip()):
+                    raise RuntimeActivationError("RUNTIME_ACTIVATION_HEALTH_IDENTITY_INVALID")
+                health_identity[key]=value
         live_health=_probe(health_url)
         try:
             live=verify_running_generation(
                 declared_generation=declared,
                 health=live_health,
                 generation_field=generation_field,
+                expected_health_schema=health_schema,
+                expected_health_identity=health_identity,
             )
         except RunningGenerationError as exc:
             raise RuntimeActivationError(str(exc)) from exc
@@ -289,7 +515,8 @@ def verify_runtime_activation_receipt(
             "profile_generation":profile_generation,
             "declared_component_generation":declared,
             "generation_readback":live,
-            "health_schema":live_health.get("schema") if isinstance(live_health,dict) else None,
+            "health_schema":health_schema,
+            "health_identity":health_identity or None,
             "active":True,
         })
     return {
@@ -300,6 +527,7 @@ def verify_runtime_activation_receipt(
         "product_id":product_id,
         "activation_receipt_path":str(resolved),
         "activation_receipt_sha256":hashlib.sha256(raw).hexdigest(),
+        "dependencies":verified_dependencies,
         "services":verified,
         "custody_verified":True,
         "provider_effect":False,

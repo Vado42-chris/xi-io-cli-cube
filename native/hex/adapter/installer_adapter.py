@@ -78,7 +78,7 @@ def _framework_product_api_context(req):
     return server_profile.bind_product_api_context(reader, export)
 
 
-def _handle_product_request(req):
+def _handle_product_request(req, *, _installed_private_custody=None):
     action = req.get("action")
     demand(action in _PRODUCT_ACTION_FIELDS
            and set(req) == _PRODUCT_ACTION_FIELDS[action],
@@ -106,10 +106,12 @@ def _handle_product_request(req):
     }
     if action == "product_inspect":
         return native_product_receiver.inspect_product_release(**common)
+    # This process-local capability is never derived from request fields.
+    options = {} if _installed_private_custody is None else {
+        "_installed_private_custody": _installed_private_custody,
+    }
     return native_product_receiver.apply_product_release(
-        **common,
-        review_digest=review_digest,
-        approved=True,
+        **common, review_digest=review_digest, approved=True, **options,
     )
 
 
@@ -184,7 +186,7 @@ def _framework_release_distribution(req):
     }
 
 
-def handle(req):
+def handle(req, *, _installed_private_custody=None):
     if req == {"action": "inspect"}:
         result = _CORE_HANDLE(req)
         result["product_host"] = native_product_receiver.installed_framework_hint(
@@ -193,7 +195,7 @@ def handle(req):
     if isinstance(req, dict) and req.get("action") == _FRAMEWORK_RELEASE_DISCOVERY_ACTION:
         return _framework_release_distribution(req)
     if isinstance(req, dict) and req.get("action") in _PRODUCT_ACTION_FIELDS:
-        return _handle_product_request(req)
+        return _handle_product_request(req, _installed_private_custody=_installed_private_custody)
     if not isinstance(req, dict) or req.get("action") not in _FRAMEWORK_SERVER_ACTIONS:
         return _CORE_HANDLE(req)
     context = _framework_product_api_context(req)

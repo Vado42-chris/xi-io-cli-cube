@@ -383,6 +383,53 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(len(fetched), 3)
         self.assertFalse((Path(f.env["XDG_DATA_HOME"]) / "xi-io/unrelated/unrelated.bin").exists())
 
+    def test_private_bundle_reads_repeated_source_once_for_distinct_destinations(self):
+        f = self.fixture().child("sam-law", fixture=False)
+        row = f.rows[0]
+        path = f.root / row["manifest"]
+        manifest = json.loads(path.read_text())
+        entry = manifest["payload"][0]
+        manifest["payload"].append({**entry, "destination": "xi-io/sam-law/copy.bin"})
+        raw = json.dumps(manifest).encode()
+        path.write_bytes(raw)
+        row["manifest_sha256"] = sha(raw)
+        source = entry["source"]
+        content = f.payloads[row["payload_urls"][source]]
+        locator = "bins:resource:fixture:sha256:" + entry["sha256"]
+        row["payload_urls"][source] = locator
+        lock, digest = f.product_lock(fixture=False, product_root_role="sam-law")
+        reads = []
+
+        class PrivatePort:
+            def qualify(self, expected):
+                if expected != digest:
+                    raise AssertionError("wrong lock")
+
+            def fetch(self, url, output, size, *, approved_lock_sha256):
+                self.qualify(approved_lock_sha256)
+                if (url, size) != (locator, len(content)):
+                    raise AssertionError("wrong payload")
+                reads.append(url)
+                with output.open("xb") as out:
+                    out.write(content)
+
+        port = PrivatePort()
+        # Donor 6363914 exposed a post-acquisition recheck that accidentally
+        # discarded private transport context. Check both profile reads use
+        # the exact same authority-bound private port, not public hosts.
+        with patch("child_bundle.load_bundle_profile", wraps=_load_bundle_profile) as profile_reads:
+            result = _install_bundle(lock, approved_lock_sha256=digest, env=f.env,
+                                     private_bins=port)
+        self.assertGreaterEqual(profile_reads.call_count, 2)
+        for call in profile_reads.call_args_list:
+            self.assertIs(call.kwargs.get("private_bins"), port)
+            self.assertIn(call.kwargs.get("allowed_hosts"), (None, frozenset()))
+        self.assertEqual(result["receipt_count"], 1)
+        self.assertEqual(reads, [locator])
+        for item in manifest["payload"]:
+            self.assertEqual((Path(f.env["XDG_DATA_HOME"]) / item["destination"]).read_bytes(),
+                             content)
+
     def test_precommand_noexec_before_download_and_first_product_effect(self):
         f = self.fixture()
         f.child("cli")
@@ -818,9 +865,24 @@ class BundleTests(unittest.TestCase):
 
 
     def test_shared_installer_source_blob_is_exact_not_a_second_kernel(self):
-        source = (HERE / "kernel/xiio_installer/transaction.py").read_bytes()
-        blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
-        self.assertEqual(blob, "32c0be53c51f96bc2b4cd4028a679cb0ddb1e5a2")
+        kernel = HERE / "kernel"
+        pin = json.loads((kernel / "installer-owner-sources.json").read_text())
+        self.assertEqual(pin["owner_repository"], "Vado42-chris/xi-io_installer")
+        self.assertEqual(set(pin["files"]), {
+            "cli.py", "dependency_binding.py", "manifest.py", "private_acquisition.py",
+            "running_generation.py", "runtime_activation.py", "runtime_profile.py", "transaction.py",
+        })
+        for name, value in pin["files"].items():
+            with self.subTest(module=name):
+                source = (kernel / "xiio_installer" / name).read_bytes()
+                self.assertEqual(hashlib.sha256(source).hexdigest(), value["sha256"])
+                blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
+                self.assertEqual(blob, value["git_blob"])
+        from child_bundle import require_application_scope_kernel
+        from xiio_installer.private_acquisition import REQUIRED_ADMISSION_HEADERS
+        require_application_scope_kernel()
+        self.assertEqual(len(REQUIRED_ADMISSION_HEADERS), 7)
+
 
     def test_qualify_entire_bundle_before_first_download_or_install(self):
         f = self.fixture()
