@@ -9,8 +9,10 @@ import hashlib
 import fcntl
 import json
 import os
+import re
 import stat
 import tempfile
+from urllib.parse import urlsplit
 
 from .child_bundle import BundleError, install_bundle, load_bundle_profile, _secure_ensure_state_root
 from .framework_release_reader import build_framework_release_distribution_reader
@@ -28,6 +30,34 @@ def _require(ok: bool, code: str) -> None:
 def _required_text(value, code: str) -> str:
     _require(isinstance(value, str) and bool(value.strip()), code)
     return value.strip()
+
+
+# PRIVATE_BINS_CUSTODY locks carry no DNS provider hosts. Their bytes live in
+# local BINS custody, so the public URL allowlist cannot apply. This consumer
+# has no BINS custody fetch wired, so a private lock is validated and then
+# refused with an explicit code. It is never installed through the URL path.
+_PRIVATE_TRANSPORT_SCHEMA = "xiio.framework.private-bins-transport/v1"
+_BINS_VERSION_REF = re.compile(r"^bins:resource:[A-Za-z0-9_.:-]+:sha256:[0-9a-f]{64}$")
+
+
+def _private_transport_refused(release: dict, code: str) -> None:
+    pt = release.get("private_transport")
+    _require(release.get("provider_hosts") == [], code)
+    _require(isinstance(pt, dict)
+             and pt.get("schema") == _PRIVATE_TRANSPORT_SCHEMA
+             and pt.get("custody_authority") == "BINS_LOCAL_FILE_CUSTODY"
+             and pt.get("ward_admission_required") is True, code)
+    origin = pt.get("endpoint_origin")
+    parts = urlsplit(origin) if isinstance(origin, str) else None
+    _require(parts is not None and bool(parts.hostname)
+             and parts.scheme in ("https", "http")
+             and (parts.scheme == "https" or parts.hostname in ("127.0.0.1", "localhost", "::1"))
+             and not parts.username and not parts.password
+             and not parts.query and not parts.fragment
+             and parts.path in ("", "/"), code)
+    refs = list(release.get("artifact_refs") or []) + list(release.get("manifest_refs") or [])
+    _require(bool(refs) and all(isinstance(r, str) and _BINS_VERSION_REF.fullmatch(r) for r in refs), code)
+    raise BundleError("BUNDLE_RELEASE_PRIVATE_TRANSPORT_NOT_WIRED")
 
 
 def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
@@ -58,6 +88,8 @@ def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
     approved = release.get("approved_lock_sha256")
     _require(isinstance(approved, str) and observed == approved,
              "BUNDLE_RELEASE_LOCK_DIGEST_MISMATCH")
+    if release.get("transport_mode") == "PRIVATE_BINS_CUSTODY":
+        _private_transport_refused(release, "BUNDLE_RELEASE_HOST_BINDING_MISMATCH")
     release_hosts = release.get("provider_hosts")
     adopter_hosts = adopter.get("provider_hosts")
     _require(isinstance(release_hosts, (list, tuple)) and release_hosts
@@ -272,6 +304,8 @@ def install_from_distribution_reader(lock: Path, *, product_ref: str, consumer_r
              "BUNDLE_RELEASE_LOCK_DIGEST_INVALID")
     observed = hashlib.sha256(Path(lock).read_bytes()).hexdigest()
     _require(observed == approved, "BUNDLE_RELEASE_LOCK_DIGEST_MISMATCH")
+    if binding.get("transport_mode") == "PRIVATE_BINS_CUSTODY":
+        _private_transport_refused(binding, "BUNDLE_RELEASE_HOST_BINDING_MISMATCH")
     hosts = binding.get("provider_hosts")
     _require(isinstance(hosts, (list, tuple)) and bool(hosts),
              "BUNDLE_RELEASE_HOST_BINDING_MISMATCH")
