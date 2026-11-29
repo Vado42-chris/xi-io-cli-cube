@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import platform
@@ -481,6 +482,12 @@ def _release_distribution_receipt(manifest, transaction_receipt: Path, output: P
     return value,created
 
 
+def require_application_scope_kernel():
+    for operation in (plan_install, apply_install, rollback):
+        _require("application_root" in inspect.signature(operation).parameters,
+                 "BUNDLE_APPLICATION_SCOPE_KERNEL_UNBOUND")
+
+
 def install_bundle(lock: Path, *, approved_lock_sha256: str,
                    env: dict[str, str] | None = None,
                    application_root: Path | None = None,
@@ -511,6 +518,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                for entry in profile["products"][role][0].entries)
     )
     if application_roles:
+        require_application_scope_kernel()
         _require(isinstance(application_root, Path),
                  "BUNDLE_APPLICATION_ROOT_REQUIRED")
         _require(application_root.is_absolute()
@@ -621,7 +629,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                     else None
                 )
                 plan = (
-                    plan_install(manifest, staged[role], env, role_application_root)
+                    plan_install(manifest, staged[role], env, application_root=role_application_root)
                     if role_application_root is not None
                     else plan_install(manifest, staged[role], env)
                 )
@@ -653,7 +661,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                     )
                     if role_application_root is not None:
                         apply_install(manifest, staged[role], receipt, env,
-                                      role_application_root)
+                                      application_root=role_application_root)
                     else:
                         apply_install(manifest, staged[role], receipt, env)
                     applied.append(receipt)
@@ -725,7 +733,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                         if needs_application_root:
                             _require(application_root is not None,
                                      "BUNDLE_APPLICATION_ROOT_REQUIRED")
-                            rollback(receipt, env, application_root)
+                            rollback(receipt, env, application_root=application_root)
                         else:
                             rollback(receipt, env)
                     except Exception:

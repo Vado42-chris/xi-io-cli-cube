@@ -175,6 +175,50 @@ class PrivateTransportTests(unittest.TestCase):
                     _installed_private_custody=f)
             resolve.assert_not_called()
 
+class ApplicationScopeTests(unittest.TestCase):
+    def test_request_does_not_mint_host_application_root(self):
+        with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                    "PRODUCT_APPLICATION_ROOT_AUTHORITY_UNBOUND"):
+            receiver._registered_application_scope(object(), REVIEW)
+
+    def test_root_receipt_requires_exact_release(self):
+        port = SimpleNamespace(resolve_registered_application_root=lambda **release: {
+            "release": {**release, "release_ref": "other"}, "application_root": "/ignored"
+        })
+        with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                    "PRODUCT_APPLICATION_ROOT_AUTHORITY_MISMATCH"):
+            receiver._registered_application_scope(port, REVIEW)
+
+    def test_root_switch_is_detected_even_when_path_remains_identical(self):
+        with tempfile.TemporaryDirectory() as target:
+            base = Path(target).resolve()
+            app = base / "app"
+            app.mkdir(mode=0o700)
+            port = SimpleNamespace(resolve_registered_application_root=lambda **release: {
+                "release": release, "application_root": str(app)
+            })
+            first = receiver._registered_application_scope(port, REVIEW)
+            app.rename(base / "old-root")
+            app.mkdir(mode=0o700)
+            second = receiver._registered_application_scope(port, REVIEW)
+            self.assertEqual(first[0], second[0])
+            self.assertNotEqual(first, second)
+            app.rmdir()
+            app.symlink_to(base / "old-root", target_is_directory=True)
+            with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                        "PRODUCT_APPLICATION_ROOT_INVALID"):
+                receiver._registered_application_scope(port, REVIEW)
+
+    def test_old_kernel_refuses_application_scope_before_fetch(self):
+        import child_bundle
+        def old_apply(manifest, payload, receipt, env=None, inject_failure_after=None):
+            self.fail("legacy kernel should not be invoked")
+        with patch.object(child_bundle, "apply_install", old_apply):
+            with self.assertRaisesRegex(child_bundle.BundleError,
+                                        "BUNDLE_APPLICATION_SCOPE_KERNEL_UNBOUND"):
+                child_bundle.require_application_scope_kernel()
+
+
 class UnboundAcquisitionTests(unittest.TestCase):
     def test_absent_installer_port_fails_closed(self):
         import sys

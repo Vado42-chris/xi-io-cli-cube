@@ -20,7 +20,7 @@ from pathlib import Path
 import framework_release_export
 import framework_release_reader
 import release_binding
-from child_bundle import BundleError, MAX_ARTIFACT_BYTES, MAX_LOCK_BYTES, SCHEMA, SAFE_ID, load_bundle_profile
+from child_bundle import BundleError, MAX_ARTIFACT_BYTES, MAX_LOCK_BYTES, SCHEMA, SAFE_ID, load_bundle_profile, require_application_scope_kernel
 
 REVIEW_SCHEMA = "xiio.hex.native-product-release-review/v1"
 CONSUMER_REF = "consumer:hex-native-product-receiver"
@@ -249,6 +249,31 @@ def _verified_media_reader(media: Path, profile: dict):
     return copy_payload
 
 
+def _private_release_identity(review):
+    return {key: review[key] for key in (
+        "product_ref", "consumer_ref", "release_ref", "release_generation",
+        "approved_lock_sha256", "distribution_sha256",
+    )}
+
+
+def _registered_application_scope(private_custody, review):
+    resolve = getattr(private_custody, "resolve_registered_application_root", None)
+    _require(callable(resolve), "PRODUCT_APPLICATION_ROOT_AUTHORITY_UNBOUND")
+    identity = _private_release_identity(review)
+    scope = resolve(**identity)
+    _require(type(scope) is dict and set(scope) == {"release", "application_root"}
+             and scope["release"] == identity, "PRODUCT_APPLICATION_ROOT_AUTHORITY_MISMATCH")
+    raw = scope["application_root"]
+    _require(isinstance(raw, str), "PRODUCT_APPLICATION_ROOT_INVALID")
+    root = Path(raw)
+    _require(root.is_absolute() and root != Path("/")
+             and root.resolve(strict=True) == root, "PRODUCT_APPLICATION_ROOT_INVALID")
+    info = root.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+             and info.st_mode & 0o022 == 0, "PRODUCT_APPLICATION_ROOT_INVALID")
+    return root, info.st_dev, info.st_ino
+
+
 @contextmanager
 def _private_prebuilt_payload_reader(*, review, profile, private_custody):
     """Host-only transport; never selected by a request or by a bundle URL.
@@ -258,10 +283,7 @@ def _private_prebuilt_payload_reader(*, review, profile, private_custody):
     current principal and exact resource/version access. The transport does not
     treat receipt fields, local paths, or a caller-supplied URL as authorization.
     """
-    identity = {key: review[key] for key in (
-        "product_ref", "consumer_ref", "release_ref", "release_generation",
-        "approved_lock_sha256", "distribution_sha256",
-    )}
+    identity = _private_release_identity(review)
     _require(profile["lock_sha256"] == identity["approved_lock_sha256"],
              "PRIVATE_CUSTODY_PROFILE_CHANGED")
     _require(profile["release_generations"][profile["product_root_role"]] ==
@@ -456,8 +478,14 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
         install_options = {}
         lock = Path(release_lock)
         transport = nullcontext(None)
+        scope = None
         if _installed_private_custody is not None:
             profile = load_bundle_profile(lock, allowed_hosts=frozenset(review["provider_hosts"]))
+            if any(getattr(entry, "destination_scope", None) == "application"
+                   for manifest, _, _ in profile["products"].values()
+                   for entry in manifest.entries):
+                require_application_scope_kernel()
+                scope = _registered_application_scope(_installed_private_custody, review)
             transport = _private_prebuilt_payload_reader(
                 review=review, profile=profile, private_custody=_installed_private_custody,
             )
@@ -467,6 +495,10 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
         with transport as private_fetch:
             if private_fetch is not None:
                 install_options["fetch"] = private_fetch
+            if scope is not None:
+                _require(_registered_application_scope(_installed_private_custody, review) == scope,
+                         "PRODUCT_APPLICATION_ROOT_CHANGED_AFTER_ACQUISITION")
+                install_options["application_root"] = scope[0]
             installed = release_binding.install_from_installed_framework_release(
                 Path(release_lock),
                 product_ref=review["product_ref"],

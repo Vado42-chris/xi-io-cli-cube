@@ -206,7 +206,7 @@ def _persist_release_receipt(state_fd: int, state_root: Path, name: str, receipt
         finally:
             fcntl.flock(receipt_lock.fileno(),fcntl.LOCK_UN)
 
-def _install_bound_release(lock: Path, *, binding: dict, env=None, fetch=None):
+def _install_bound_release(lock: Path, *, binding: dict, env=None, fetch=None, application_root=None):
     product_ref=binding["product_ref"];consumer_ref=binding["consumer_ref"]
     approved=binding["approved_lock_sha256"];allowed=frozenset(binding["provider_hosts"])
     profile=load_bundle_profile(Path(lock),allowed_hosts=allowed)
@@ -229,7 +229,9 @@ def _install_bound_release(lock: Path, *, binding: dict, env=None, fetch=None):
                 existing=_read_release_receipt(state_fd,name)
                 if existing is not None:
                     _require(existing==receipt,"BUNDLE_RELEASE_INSTALL_RECEIPT_CONFLICT")
-                installed=install_bundle(Path(lock),approved_lock_sha256=approved,env=env,allowed_hosts=allowed,fetch=fetch)
+                options = {} if application_root is None else {"application_root": application_root}
+                installed=install_bundle(Path(lock),approved_lock_sha256=approved,env=env,
+                                         allowed_hosts=allowed,fetch=fetch,**options)
                 _require(installed.get("profile_id")==receipt["bundle_profile_id"]
                          and installed.get("state")==receipt["bundle_state"]
                          and len(installed.get("roles") or [])==receipt["installed_role_count"],
@@ -251,7 +253,8 @@ DISTRIBUTION_SCHEMA = "xiio.release-distribution-lock/v1"
 
 def install_from_distribution_reader(lock: Path, *, product_ref: str, consumer_ref: str,
                                      read_release_distribution,
-                                     env: dict[str, str] | None = None, fetch=None):
+                                     env: dict[str, str] | None = None, fetch=None,
+                                     application_root: Path | None = None):
     """Consume the framework #315 D2/D3 output through a host-owned current reader."""
     _require(isinstance(product_ref, str) and bool(product_ref),
              "BUNDLE_RELEASE_PRODUCT_REF_REQUIRED")
@@ -285,7 +288,8 @@ def install_from_distribution_reader(lock: Path, *, product_ref: str, consumer_r
     product_ids = {manifest.product_id for manifest, _urls, _deps in profile["products"].values()}
     _require(product_ref in product_ids, "BUNDLE_RELEASE_PRODUCT_NOT_IN_LOCK")
     _required_text(binding.get("entrypoint_qualification_ref"), "BUNDLE_ENTRYPOINT_QUALIFICATION_REF_REQUIRED")
-    return _install_bound_release(Path(lock),binding=binding,env=env,fetch=fetch)
+    return _install_bound_release(Path(lock),binding=binding,env=env,fetch=fetch,
+                                  application_root=application_root)
 
 
 def install_from_installed_framework_release(lock: Path, *, product_ref: str,
@@ -294,7 +298,8 @@ def install_from_installed_framework_release(lock: Path, *, product_ref: str,
                                              expected_framework_generation: str,
                                              env: dict[str, str] | None = None,
                                              fetch=None, node_binary: str = "node",
-                                             expected_distribution_sha256: str | None = None):
+                                             expected_distribution_sha256: str | None = None,
+                                             application_root: Path | None = None):
     """Resolve verified installed Framework custody, then invoke its release compiler."""
     export = resolve_framework_release_distribution_module(
         framework_binding_receipt,
@@ -314,4 +319,5 @@ def install_from_installed_framework_release(lock: Path, *, product_ref: str,
     return install_from_distribution_reader(
         lock, product_ref=product_ref, consumer_ref=consumer_ref,
         read_release_distribution=read_reviewed_distribution, env=env, fetch=fetch,
+        application_root=application_root,
     )
