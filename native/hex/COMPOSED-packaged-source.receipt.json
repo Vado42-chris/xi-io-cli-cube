@@ -5,7 +5,7 @@
   "manifest_sha256": "f95b6d153adddf4f8bd6a707f1faaa97217687f29db9b8e8b0948faa8c380294",
   "installer_sha256": "5fbab338f09f1ee56ec8e32d94966905dfe7944143a3b980bf0c073a7a4e41cf",
   "payload_files": 7,
-  "destination": "/mnt/xiio-devforge/xi-io-cli-cube/compose-107/native/hex/cli-source",
+  "destination": "native/hex/cli-source",
   "production_baseline_sha": "89b9c418f6e161d9864bf891fd665b6a18f00dd2",
   "hard": [
     "COMPOSED != INSTALLED",
