@@ -330,7 +330,15 @@ async function ibalLocalPrompt(args=[],flags={}){
   const prompt=String(flags.prompt||args.join(' ')||'').trim();
   if(!prompt)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'PROMPT_REQUIRED',hard};
   const workspace=workspaceRoot(flags.workspace||null);
-  const base=String(flags.base||process.env.IBAL_OPERATOR_API_URL||'http://127.0.0.1:8801').replace(/\/$/,'');
+  const configuredBase=flags.base||process.env.IBAL_OPERATOR_API_URL;
+  let base;
+  if(configuredBase){
+    base=String(configuredBase).replace(/\/$/,'');
+  }else{
+    const port=Number(process.env.IBAL_OPERATOR_PORT||8801);
+    if(!Number.isSafeInteger(port)||port<1||port>65535)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_PORT_INVALID',hard};
+    base='http://127.0.0.1:'+port;
+  }
   if(!loopbackUrl(base+'/health'))return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_MUST_BE_LOOPBACK',hard};
   const token=ibalOperatorToken();
   if(!token)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_TOKEN_UNAVAILABLE_OR_UNTRUSTED',hard};
@@ -661,7 +669,7 @@ function externalToolsStatus(){
     }),hard:['INSTALLED != QUALIFIED','DISCOVERY != WARD_ADMISSION','VERSION != VERIFIED_EFFECT']};
 }
 
-function help(){return{schema:'xiio.cli.help/v1',product:'xi-io: CLI',state:'PASS',usage:['xiio [workspace] [--model NAME] [--execute]','xiio chat [workspace] [--model NAME] [--execute]','xiio menu [workspace] [--model NAME] [--execute]','xi-io-cli login','xi-io-cli whoami','xi-io-cli device sign <challenge>','xiio version','xiio activate [path]','xiio doctor','xiio services list','xi-io-cli services discover','xi-io-cli services add <id> <http://127.0.0.1:PORT/health> [--class NAME]','xi-io-cli services grant <id> health|read|read_write','xi-io-cli services remove <id>','xiio services status [service...] [--profile aries-dev]','xiio services start|stop|restart <service>','xiio engines list','xiio tools status','xiio models list --engine ollama','xiio install ollama [--apply]','xiio install mail-server','xiio registry discover [--owner Vado42-chris] [--prefix xi-io]','xiio runner diagnose [--deep] [--search-root PATH] [--repo owner/repo --run-id N --job-id N]','xiio runner recover [same flags]','xiio glass read','xi-io-cli acp run --model llama3.1:8b --work <uuid> --prompt "…"'],hard:['ENGINE != MODEL','SERVICE != AUTHORITY','NO AUTOMATIC MODEL PULLS','NO NEW GITHUB RUNNER','REQUESTED_WORK_ID != ACP_ADMITTED']};}
+function help(){return{schema:'xiio.cli.help/v1',product:'xi-io: CLI',state:'PASS',usage:['xiio [workspace] [--model NAME] [--execute]','xiio chat [workspace] [--model NAME] [--execute]','xiio menu [workspace] [--model NAME] [--execute]','xi-io-cli login','xi-io-cli whoami','xi-io-cli connect','xi-io-cli device sign <challenge>','xiio version','xiio activate [path]','xiio doctor','xiio services list','xi-io-cli services discover','xi-io-cli services add <id> <http://127.0.0.1:PORT/health> [--class NAME]','xi-io-cli services grant <id> health|read|read_write','xi-io-cli services remove <id>','xiio services status [service...] [--profile aries-dev]','xiio services start|stop|restart <service>','xiio engines list','xiio tools status','xiio models list --engine ollama','xiio install ollama [--apply]','xiio install mail-server','xiio registry discover [--owner Vado42-chris] [--prefix xi-io]','xiio runner diagnose [--deep] [--search-root PATH] [--repo owner/repo --run-id N --job-id N]','xiio runner recover [same flags]','xiio glass read','xi-io-cli acp run --model llama3.1:8b --work <uuid> --prompt "…"'],hard:['ENGINE != MODEL','SERVICE != AUTHORITY','NO AUTOMATIC MODEL PULLS','NO NEW GITHUB RUNNER','REQUESTED_WORK_ID != ACP_ADMITTED']};}
 
 const MENU = [
   ['1','/help','What can you do?'],
@@ -1425,12 +1433,70 @@ function rollback(flags={}){
   }catch(error){return{schema:'xiio.cli.rollback/v1',state:'FAIL',reason:String(error.message),next:'xi-io-cli version'};}
 }
 
+// Explicit finite connection invocation. No enrollment, service, login, retries,
+// broker implementation or authority is supplied by this client.
+const CONNECTION_REF='ffbcd216d4c673de826242662271add63112c49a';
+const CONNECTION_FILES=Object.freeze({
+  "scripts/device-native-consumer.mjs": "418b840eb2a4f18ff3dd743aa14e082c3ef1d07bb507edc01a40352200531351",
+  "lib/device-broker.mjs": "142f291535e21c5d238351d09e36ab09398da96e9530efba8bde34b845dac6aa",
+  "lib/device-execute-pull-worker.mjs": "a6192a2e1695a48ddb727b7742482fa74526da3224d65f34a882f96321234aa8",
+  "lib/device-execute.mjs": "3bb24e7702e421c7f1ce9f61f13453df496e93d8c61030a08e20c7dfe282ca23",
+  "lib/operational-job.ts": "a4a97ba764ebd79b7678ccc3feae76f28b6b141912b1ed0e7764b4725087f3fe"
+});
+function connectCommand(args=[]){
+  const base={schema:'xiio.cli.connection/v1',connected:false,returnCertified:false,execution_verified:false,job_execution_state:'NOT_REPORTED_BY_NATIVE_CONSUMER',source_ref:CONNECTION_REF};
+  const blocked=reason=>({...base,state:'BLOCKED',firstRed:reason});
+  const unknown=reason=>({...base,state:'OUTCOME_UNKNOWN',firstRed:reason,retry_safe:false,note:'Do not automatically retry: reconcile the existing broker job/result first.'});
+  if(args.length)return blocked('CONNECTION_ARGUMENTS_NOT_SUPPORTED');
+  const required=['XIIO_DEVICE_REF','XIIO_DEVICE_BROKER_URL','XIIO_DEVICE_PORTS_MODULE'];
+  if(required.some(k=>!process.env[k]))return {...base,state:'CONFIGURATION_REQUIRED',firstRed:'EXISTING_DEVICE_BROKER_AND_WARD_PORTS_REQUIRED',required_bindings:required};
+  try{const url=new URL(process.env.XIIO_DEVICE_BROKER_URL);if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)throw Error();}
+  catch{return blocked('NATIVE_BROKER_HTTPS_REQUIRED');}
+  // These values select existing backend bindings; they do not grant authority.
+  // Local CLI login identity is deliberately not substituted for Ward enrollment.
+  const layout=installLayout();
+  if(!layout)return blocked('CONNECTION_INSTALLED_LAYOUT_REQUIRED');
+  try{
+    verifyGeneration(layout.prefix,layout.generation);
+    if(pointerTransactionPending(layout.prefix))throw Error('POINTER_TRANSACTION_PENDING');
+    if(readGenerationPointer(layout.prefix,'current')!==layout.generation)throw Error('GENERATION_NOT_CURRENT');
+  }catch(e){return blocked(/^[A-Z0-9_]+$/.test(e.message)?e.message:'CONNECTION_GENERATION_UNVERIFIED');}
+  const root=path.join(layout.prefix,'connection','switchboard',CONNECTION_REF);
+  try{
+    for(const [rel,expected] of Object.entries(CONNECTION_FILES)){
+      const file=path.join(root,rel),st=fs.lstatSync(file);
+      if(!st.isFile()||st.nlink!==1||fs.realpathSync(file)!==file||(st.mode&0o022))throw Error('CONNECTION_SOURCE_CUSTODY_INVALID');
+      if(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')!==expected)throw Error('CONNECTION_SOURCE_CHANGED');
+    }
+  }catch(e){return blocked(['CONNECTION_SOURCE_CHANGED','CONNECTION_SOURCE_CUSTODY_INVALID'].includes(e.message)?e.message:'CONNECTION_RUNTIME_UNAVAILABLE');}
+  const env=controlledChildEnv(process.env);
+  for(const key of ['GH_TOKEN','GITHUB_TOKEN','GH_HOST','GH_CONFIG_DIR','SSH_AUTH_SOCK'])delete env[key];
+  for(const key of [...required,'XIIO_DEVICE_POLL_MS']){
+    if(typeof process.env[key]==='string')env[key]=process.env[key];
+  }
+  const child=spawnSync(process.execPath,['--experimental-strip-types',path.join(root,'scripts/device-native-consumer.mjs'),'--once'],{env,encoding:'utf8',timeout:70000,killSignal:'SIGKILL',maxBuffer:65536});
+  if(child.error||child.signal)return unknown('CONNECTION_PROCESS_INTERRUPTED');
+  try{
+    const output=(child.status===0?child.stdout:(child.stdout||child.stderr)).trim();
+    const value=JSON.parse(output);
+    const allowed=['EMPTY','BLOCKED','WAIT_TRANSPORT','RESULT_UNRETURNED','RESULT_RETURNED_TO_BROKER'];
+    const success=['EMPTY','RESULT_RETURNED_TO_BROKER'].includes(value?.state);
+    if(!allowed.includes(value?.state)||child.status!==(success?0:3)
+      ||(value.deviceRef!==undefined&&value.deviceRef!==process.env.XIIO_DEVICE_REF)
+      ||(value.state!=='BLOCKED'&&value.deviceRef!==process.env.XIIO_DEVICE_REF)
+      ||(value.state==='RESULT_RETURNED_TO_BROKER'&&value.brokerReturned!==true)
+      ||(value.state!=='RESULT_RETURNED_TO_BROKER'&&value.brokerReturned===true))throw Error('INVALID');
+    // Preserve native loss/return distinctions. Process success is not live proof.
+    return {...base,state:value.state,firstRed:value.firstRed||null,deviceRef:value.deviceRef||null,jobRef:value.jobRef||null,brokerReturned:value.brokerReturned===true,native_exit:child.status};
+  }catch{return unknown('CONNECTION_NATIVE_RESULT_INVALID');}
+}
+
 const rawArgv=process.argv.slice(2);
 let pre;try{pre=parse(rawArgv);}catch(e){emit({state:'FAIL',reason:String(e.message||e)},2);process.exit(2);}
 const explicitHelp=Boolean(pre.flags.help)||['help','-h'].includes(pre.command)&&pre.positionals.length>0;
 const explicitVersion=Boolean(pre.flags.version)||['version','-v'].includes(pre.command);
 // Named operations have priority over a sibling folder with the same name.
-const namedOperations = new Set(['help','menu','chat','rollback','login','whoami','device','activate','doctor',
+const namedOperations = new Set(['help','menu','chat','rollback','login','whoami','connect','device','activate','doctor',
   'services','tools','engines','models','install','registry','runner','glass','ibal','acp','runtime-gate']);
 const preIsDirectory=!namedOperations.has(pre.command) && fs.existsSync(path.resolve(pre.command))
   && fs.statSync(path.resolve(pre.command)).isDirectory();
@@ -1449,6 +1515,7 @@ else if(explicitHelp||['help','--help','-h'].includes(p.command)) result=help();
 else if(p.command==='rollback') result=rollback(p.flags);
 else if(p.command==='login') result=login();
 else if(p.command==='whoami') result=whoami();
+else if(p.command==='connect') result=connectCommand(rawArgv.slice(1));
 else if(p.command==='device'&&p.subcommand==='sign') result=deviceSign(p.args);
 else if(p.command==='activate') result=activate(p.positionals.slice(1),p.flags);
 else if(p.command==='doctor') result=await doctor();
@@ -1467,4 +1534,4 @@ else if(p.command==='runtime-gate') {
   catch(error) { result={schema:'xiio.cli.runtime-gate-diagnose/v1',state:'FAIL',reason:String(error.message||error),authority_granted:false,provider_effect:false}; }
 }
 else result={schema:'xiio.cli.error/v1',state:'FAIL',reason:'UNKNOWN_COMMAND',command:p.command,usage:help().usage};
-emit(result,result?.state==='FAIL'?2:0);
+emit(result,p.command==='connect'&&!explicitHelp&&!explicitVersion&&!['EMPTY','RESULT_RETURNED_TO_BROKER'].includes(result?.state)?3:result?.state==='FAIL'?2:0);

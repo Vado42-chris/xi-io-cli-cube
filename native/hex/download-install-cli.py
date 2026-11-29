@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Pinned downloader for the EXISTING HEX offline CLI installer. No new installer."""
 import argparse,base64,hashlib,importlib.util,json,os,pathlib,re,shutil,subprocess,sys,tempfile
-SOURCE_SHA="83c842549c089058af5ae0d5b6b89c5c09f2c26b"
+SOURCE_SHA="d8bdade12dd778d368ac00f4aa423c8d3e753f7b"
 INSTALLER_SHA="5fbab338f09f1ee56ec8e32d94966905dfe7944143a3b980bf0c073a7a4e41cf"
-MANIFEST_SHA="c0aa5d43c5af9095cf5e75fe678e171590ed553f5fe45a4e7921629115200041"
+MANIFEST_SHA="c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db"
 FILES=["src/xiio.mjs", "src/file-edit-cas.mjs", "src/runtime-integrity.mjs", "src/runtime-gate.mjs", "config/service-catalog.json", "scripts/service-inventory.mjs", "scripts/reconcile-service-inventory.mjs"]
 
 def digest(data):return hashlib.sha256(data).hexdigest()

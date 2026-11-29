@@ -1,6 +1,6 @@
 import pathlib,tempfile,subprocess,os,json,shutil,hashlib
 R=pathlib.Path(__file__).resolve().parent;SHA=json.loads((R/'packaged-source.json').read_text())['source_sha'];node=shutil.which('node')
-MANIFEST_SHA='c0aa5d43c5af9095cf5e75fe678e171590ed553f5fe45a4e7921629115200041'
+MANIFEST_SHA='c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db'
 assert hashlib.sha256((R/'packaged-source.json').read_bytes()).hexdigest()==MANIFEST_SHA,'PINNED_MANIFEST_CHANGED'
 with tempfile.TemporaryDirectory(prefix='xiio-hex-delivery-') as d:
  t=pathlib.Path(d);(t/'home').mkdir();(t/'bin').mkdir();env={**os.environ,'HOME':str(t/'home'),'XIIO_CONFIG_DIR':str(t/'config'),'PATH':str(t/'bin')+':'+os.environ['PATH']}

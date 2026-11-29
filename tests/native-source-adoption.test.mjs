@@ -100,7 +100,7 @@ test('current payload provenance and bounded fresh-generation custody producer a
  const base='native/hex/cli-source/',source=json(base+'SOURCE.json'),payload=json(base+'packaged-source.json');
  assert.equal(source.current_packaged_payload.repository,'Vado42-chris/xi-io-cli');
  assert.equal(source.current_packaged_payload.ref,payload.source_sha);
- assert.equal(payload.source_sha,'83c842549c089058af5ae0d5b6b89c5c09f2c26b');
+ assert.equal(payload.source_sha,'d8bdade12dd778d368ac00f4aa423c8d3e753f7b');
  assert.deepEqual(source.current_packaged_payload.files,payload.files);
  // This seven-file candidate is byte-identical to its canonical CLI source; no local payload repair.
  assert.equal(source.current_packaged_payload.local_payload_modifications,false);
@@ -111,7 +111,7 @@ test('current payload provenance and bounded fresh-generation custody producer a
 test('current seven-file candidate payload and historical repair verifier keep separate exact custody',()=>{
  const base='native/hex/cli-source/',payload=json(base+'packaged-source.json'),repair=json(base+'launcher-repair.SOURCE.json');
  const composed=json('native/hex/COMPOSED-packaged-source.receipt.json');
- assert.equal(payload.source_sha,'83c842549c089058af5ae0d5b6b89c5c09f2c26b');
+ assert.equal(payload.source_sha,'d8bdade12dd778d368ac00f4aa423c8d3e753f7b');
  assert.equal(composed.production_baseline_sha,'89b9c418f6e161d9864bf891fd665b6a18f00dd2');
   assert.deepEqual(Object.keys(payload.files).sort(),[
   'src/xiio.mjs','src/file-edit-cas.mjs','src/runtime-integrity.mjs',
@@ -120,7 +120,7 @@ test('current seven-file candidate payload and historical repair verifier keep s
  ].sort());
  assert.equal(composed.source_sha,payload.source_sha);
  assert.equal(composed.payload_files,7);
- assert.equal(composed.manifest_sha256,'c0aa5d43c5af9095cf5e75fe678e171590ed553f5fe45a4e7921629115200041');
+ assert.equal(composed.manifest_sha256,'c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db');
  assert.equal(composed.installer_sha256,'5fbab338f09f1ee56ec8e32d94966905dfe7944143a3b980bf0c073a7a4e41cf');
  const helper=read(base+'src/runtime-integrity.mjs').split('\n').filter(line=>!line.startsWith('import ')).join('\n').replace(/^export /gm,'').trim();
  const producer=read(base+'install.mjs');const start=producer.indexOf('\n',producer.indexOf('// BEGIN runtime-integrity standalone mirror'));
@@ -185,4 +185,21 @@ test('Cube Black Box and Sphere connection state meet only through governed Glas
  assert.ok(b.hard.includes('GLOBAL_ADMIN_WIDGET!=PRODUCT_FORK'));
  assert.ok(b.hard.includes('CONNECTED_ACCOUNT!=EFFECT_AUTHORITY'));
  assert.match(b.cube_native_model.black_box.rule,/stable agent\/role assignment references/);
+});
+// The source-adoption suite must reject a partial repin before downstream delivery.
+for (const [file, pin] of [
+ ['test_offline_current_delivery.py', /^MANIFEST_SHA\s*=\s*['"]([a-f0-9]{64})['"]$/gm],
+ ['test_six_to_seven_upgrade.py', /^MANIFEST_SHA\s*=\s*['"]([a-f0-9]{64})['"]$/gm],
+ ['test_installed_ollama_qualification.py', /^\s*assert manifest_digest == "([a-f0-9]{64})", "QUALIFICATION_MANIFEST_PIN_CHANGED"$/gm],
+]) {
+ test('CLI delivery manifest pin follows the composed bytes: '+file,()=>{
+  const base='native/hex/cli-source/';
+  const bytes=readFileSync(new URL('../'+base+'packaged-source.json',import.meta.url));
+  const expected=createHash('sha256').update(bytes).digest('hex');
+  const pins=[...read(base+file).matchAll(pin)].map(match=>match[1]);
+  assert.deepEqual(pins,[expected],file+' must have one reviewed current-manifest pin');
+ });
+}
+test('CLI composition receipt destination is repository-relative',()=>{
+ assert.equal(json('native/hex/COMPOSED-packaged-source.receipt.json').destination,'native/hex/cli-source');
 });

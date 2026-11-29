@@ -1,10 +1,10 @@
 {
   "schema": "xiio.cli.packaged-source/v1",
-  "source_sha": "83c842549c089058af5ae0d5b6b89c5c09f2c26b",
+  "source_sha": "d8bdade12dd778d368ac00f4aa423c8d3e753f7b",
   "files": {
     "src/xiio.mjs": {
-      "sha256": "0385ec009875b3cf97f024dab2d49fb049fbb2ff2045fc260f2a4ee27c23c025",
-      "size": 116022
+      "sha256": "11fb467be5cef4e3b79335d91ffde237529f7352b3cd9beb8c90ad9bb1c742db",
+      "size": 121251
     },
     "src/file-edit-cas.mjs": {
       "sha256": "782fb2bcc9eff80387cd9aed2754267b0ff7840c2da3df6e03de7c5be4c9237e",
