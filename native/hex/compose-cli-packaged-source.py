@@ -174,7 +174,7 @@ def main() -> int:
         "manifest_sha256": digest(manifest_bytes),
         "installer_sha256": digest(installer),
         "payload_files": len(files),
-        "destination": str(DEST),
+        "destination": DEST.relative_to(HERE.parents[1]).as_posix(),
         "production_baseline_sha": "89b9c418f6e161d9864bf891fd665b6a18f00dd2",
         "hard": ["COMPOSED != INSTALLED", "CANDIDATE != PRODUCTION"],
     }

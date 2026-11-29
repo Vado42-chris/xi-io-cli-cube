@@ -113,6 +113,7 @@ class Composition(unittest.TestCase):
         self.assertEqual(receipt['manifest_sha256'],hash_bytes((self.dest/'packaged-source.json').read_bytes()))
         self.assertEqual(receipt['installer_sha256'],hash_bytes((self.dest/'install.mjs').read_bytes()))
         self.assertEqual(receipt['state'],'COMPOSED_NOT_ACTIVATED')
+        self.assertEqual(receipt['destination'],'native/hex/cli-source')
     def test_dirty_source_refusal(self):
         self.populate();self.put(self.src/FILES[0],'modified');before=snapshot(self.hex)
         r=self.run_composer();self.assertIn('CLI_WORKTREE_DIRTY',r.stderr);self.unchanged(before,r)

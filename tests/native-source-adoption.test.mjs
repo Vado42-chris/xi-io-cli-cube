@@ -186,3 +186,20 @@ test('Cube Black Box and Sphere connection state meet only through governed Glas
  assert.ok(b.hard.includes('CONNECTED_ACCOUNT!=EFFECT_AUTHORITY'));
  assert.match(b.cube_native_model.black_box.rule,/stable agent\/role assignment references/);
 });
+// The source-adoption suite must reject a partial repin before downstream delivery.
+for (const [file, pin] of [
+ ['test_offline_current_delivery.py', /^MANIFEST_SHA\s*=\s*['"]([a-f0-9]{64})['"]$/gm],
+ ['test_six_to_seven_upgrade.py', /^MANIFEST_SHA\s*=\s*['"]([a-f0-9]{64})['"]$/gm],
+ ['test_installed_ollama_qualification.py', /^\s*assert manifest_digest == "([a-f0-9]{64})", "QUALIFICATION_MANIFEST_PIN_CHANGED"$/gm],
+]) {
+ test('CLI delivery manifest pin follows the composed bytes: '+file,()=>{
+  const base='native/hex/cli-source/';
+  const bytes=readFileSync(new URL('../'+base+'packaged-source.json',import.meta.url));
+  const expected=createHash('sha256').update(bytes).digest('hex');
+  const pins=[...read(base+file).matchAll(pin)].map(match=>match[1]);
+  assert.deepEqual(pins,[expected],file+' must have one reviewed current-manifest pin');
+ });
+}
+test('CLI composition receipt destination is repository-relative',()=>{
+ assert.equal(json('native/hex/COMPOSED-packaged-source.receipt.json').destination,'native/hex/cli-source');
+});
