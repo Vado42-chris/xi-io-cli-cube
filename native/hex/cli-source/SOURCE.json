@@ -65,12 +65,12 @@
   "ref_role": "Historical initial adoption base; current packaged payload authority is current_packaged_payload and packaged-source.json.",
   "current_packaged_payload": {
     "repository": "Vado42-chris/xi-io-cli",
-    "ref": "c7c03100f700b18370b492fc112d074624fe59d5",
+    "ref": "d8bdade12dd778d368ac00f4aa423c8d3e753f7b",
     "manifest": "packaged-source.json",
     "files": {
       "src/xiio.mjs": {
-        "sha256": "728eeebfb94c22560403d16092e5379047748effb4794b266ac91cc48db0a3a5",
-        "size": 116320
+        "sha256": "11fb467be5cef4e3b79335d91ffde237529f7352b3cd9beb8c90ad9bb1c742db",
+        "size": 121251
       },
       "src/file-edit-cas.mjs": {
         "sha256": "782fb2bcc9eff80387cd9aed2754267b0ff7840c2da3df6e03de7c5be4c9237e",

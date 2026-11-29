@@ -169,7 +169,7 @@ class PhysicalInstallationTests(unittest.TestCase):
         cls.env = DRIVER.isolated_environment(cls.root)
         cls.manifest, cls.payload = DRIVER.read_package(HERE)
         manifest_digest = hashlib.sha256((HERE / "packaged-source.json").read_bytes()).hexdigest()
-        assert manifest_digest == "f95b6d153adddf4f8bd6a707f1faaa97217687f29db9b8e8b0948faa8c380294", "QUALIFICATION_MANIFEST_PIN_CHANGED"
+        assert manifest_digest == "c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db", "QUALIFICATION_MANIFEST_PIN_CHANGED"
         command = [shutil.which("node"), str(HERE / "install.mjs"), "--repo", "Vado42-chris/xi-io-cli",
                    "--ref", cls.manifest["source_sha"], "--packaged-source", str(HERE),
                    "--expect-packaged-manifest-sha256", manifest_digest,

@@ -16,7 +16,7 @@ const historical=JSON.parse(fs.readFileSync(path.join(historicalSource,'SOURCE.j
 const historicalFiles=Object.keys(historical.files).filter(f=>/^(?:src|config|scripts)\//.test(f));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const manifestSha=sha(manifestBytes);
-assert.equal(manifestSha,'f95b6d153adddf4f8bd6a707f1faaa97217687f29db9b8e8b0948faa8c380294','approved package manifest changed');
+assert.equal(manifestSha,'c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db','approved package manifest changed');
 function snapshot(directory){
  const rows={};
  function visit(p,rel){

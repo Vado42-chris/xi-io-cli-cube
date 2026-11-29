@@ -5,7 +5,7 @@ The existing PR15 fixture supplies prior six-file generations; no parallel insta
 import hashlib,json,os,shutil,subprocess,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
-from test_launcher_repair import Fixture,NODE
+from test_launcher_repair import Fixture,FIXTURE_ROOT,NODE,fixture_module
 HERE=Path(__file__).resolve().parent
 SOURCE=HERE.parent/'cli-source'
 MANIFEST=json.loads((SOURCE/'packaged-source.json').read_text())
@@ -27,10 +27,12 @@ class ConnectionDelivery(unittest.TestCase):
   r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertTrue(r['ok'],r);return r['result']
  def act(self,p,action='apply'):
   return self.call({'action':action,'plan_id':p['plan_id'],'approval_digest':p['approval_digest'],'approved':True})
- def assert_native_reachable(self):
+ def assert_connection_payload_installed(self):
   m=json.loads((SOURCE/'connection/SOURCE.json').read_text());self.assertEqual(m['ref'],SB);self.assertEqual(len(m['files']),5)
   for row in m['files']:
    p=self.prefix/'connection/switchboard'/SB/row['path'];self.assertEqual(sha(p),row['sha256']);self.assertEqual(p.stat().st_nlink,1);self.assertEqual(p.stat().st_mode&0o022,0)
+ def assert_native_reachable(self):
+  self.assert_connection_payload_installed()
   launcher=self.prefix/'bin/xi-io-cli'
   for extra,want in [({},'EXISTING_DEVICE_BROKER_AND_WARD_PORTS_REQUIRED'),({'XIIO_DEVICE_REF':'invalid-negative-test','XIIO_DEVICE_BROKER_URL':'https://invalid.example','XIIO_DEVICE_PORTS_MODULE':str(self.home/'absent-ports.mjs')},'NATIVE_DEVICE_REF_UNBOUND')]:
    r=subprocess.run([str(launcher),'connect'],env={**self.env,**extra},capture_output=True,text=True,timeout=15);self.assertEqual(r.returncode,3,r.stdout+r.stderr);v=json.loads(r.stdout)
@@ -40,25 +42,42 @@ class ConnectionDelivery(unittest.TestCase):
  def test_fresh_offline_install_reaches_exact_native_without_auth(self):
   p=self.prepare();self.assertEqual(p['payload']['manifest']['source_sha'],REF);self.assertEqual(len(p['payload']['manifest']['files']),len(MANIFEST['files']))
   r=self.act(p);self.assertTrue(r['ok'],r);self.assertEqual(r['result']['phase'],'INSTALLED_READBACK_VERIFIED');self.assert_native_reachable()
- def test_six_file_prior_receipts_survive_seven_file_update_connect_and_rollback(self):
-  with Fixture() as f:
+ def test_six_file_prior_receipts_survive_seven_file_update_and_rollback(self):
+  # The launcher-repair helper intentionally reports a different generation.
+  # Bind its offline installer input to the vendored historical source before
+  # either generation is installed. Never rewrite an installation receipt.
+  legacy=json.loads((FIXTURE_ROOT/'SOURCE.json').read_text())
+  self.assertEqual(legacy['repository'],'Vado42-chris/xi-io-cli')
+  self.assertIs(legacy['modified'],False)
+  for rel,entry in legacy['files'].items():
+   file=FIXTURE_ROOT/rel;self.assertEqual(file.stat().st_size,entry['size'],rel);self.assertEqual(sha(file),entry['sha256'],rel)
+  legacy_files={k:v['sha256'] for k,v in legacy['files'].items() if k not in {'install.mjs','test/launcher_repair_fixture.py'}}
+  self.assertEqual(len(legacy_files),6)
+  with patch.object(fixture_module,'SOURCE',legacy['ref']), Fixture() as f:
    self.prefix=f.prefix
    # Existing fixture's real canonical launcher is moved only within its disposable root.
    (self.prefix/'bin').mkdir();shutil.move(str(f.bin/'xi-io-cli'),self.prefix/'bin/xi-io-cli')
    old=(self.prefix/'current').read_text();before=snapshot(self.prefix/'versions');launcher=(self.prefix/'bin/xi-io-cli').read_bytes();node=sha(Path(NODE))
-   p=self.prepare();r=self.act(p);self.assertTrue(r['ok'],r);self.assert_native_reachable();current=(self.prefix/'current').read_text()
-   self.assertEqual((self.prefix/'previous').read_text(),old)
+   for generation in [old,(self.prefix/'previous').read_text()]:
+    receipt=json.loads((self.prefix/'versions'/generation.strip()/'install-receipt.json').read_text())
+    self.assertEqual(receipt['source_sha'],legacy['ref']);self.assertEqual(receipt['ref'],legacy['ref']);self.assertEqual(receipt['files'],legacy_files)
+   p=self.prepare();r=self.act(p);self.assertTrue(r['ok'],r);self.assertEqual(r['result']['phase'],'INSTALLED_READBACK_VERIFIED')
+   self.assert_connection_payload_installed()
+   current=(self.prefix/'current').read_text();self.assertEqual((self.prefix/'previous').read_text(),old)
+   readback=self.call({'action':'readback','plan_id':p['plan_id']});self.assertTrue(readback['ok'],readback);self.assertEqual(readback['result']['readback']['source_sha'],REF)
+   self.assertEqual(set(readback['result']['readback']['files']),set(MANIFEST['files']))
    r=self.act(p,'rollback');self.assertTrue(r['ok'],r);self.assertEqual(r['result']['phase'],'ROLLED_BACK');self.assertEqual((self.prefix/'current').read_text(),old);self.assertEqual((self.prefix/'previous').read_text(),current)
    after=snapshot(self.prefix/'versions');self.assertEqual({k:after[k] for k in before},before);self.assertEqual((self.prefix/'bin/xi-io-cli').read_bytes(),launcher);self.assertEqual(sha(Path(NODE)),node)
    self.assertFalse((self.prefix/'connection/switchboard'/SB/'scripts/device-native-consumer.mjs').exists())
-   self.assertTrue(self.call({'action':'readback','plan_id':p['plan_id']})['ok'])
+   readback=self.call({'action':'readback','plan_id':p['plan_id']});self.assertTrue(readback['ok'],readback)
+   self.assertEqual(readback['result']['readback']['source_sha'],legacy['ref']);self.assertEqual(readback['result']['readback']['files'],legacy_files)
  def test_changed_prior_receipt_is_not_accepted_as_rollback_denominator(self):
   p=self.prepare();self.assertTrue(self.act(p)['ok']);old=(self.prefix/'current').read_text().strip();p2=self.prepare();self.assertTrue(self.act(p2)['ok']);current=(self.prefix/'current').read_bytes()
-  receipt=self.prefix/'versions'/old/'install-receipt.json';value=json.loads(receipt.read_text());value['files'].pop('src/local-ops.mjs');receipt.write_text(json.dumps(value))
+  receipt=self.prefix/'versions'/old/'install-receipt.json';value=json.loads(receipt.read_text());value['files'].pop('src/runtime-gate.mjs');receipt.write_text(json.dumps(value))
   r=self.act(p2,'rollback');self.assertFalse(r['ok']);self.assertEqual(r['error'],'INSTALLED_STATE_DRIFT');self.assertEqual((self.prefix/'current').read_bytes(),current)
  def test_missing_current_module_refuses_without_destination_effect(self):
   bundle=self.home/'isolated-bundle';shutil.copytree(HERE,bundle/'adapter',ignore=shutil.ignore_patterns('__pycache__'));shutil.copytree(SOURCE,bundle/'cli-source');self.adapter=bundle/'adapter/installer_adapter.py'
-  (bundle/'cli-source/src/local-ops.mjs').unlink();r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertFalse(r['ok']);self.assertFalse(self.prefix.exists())
+  (bundle/'cli-source/src/runtime-gate.mjs').unlink();r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertFalse(r['ok']);self.assertFalse(self.prefix.exists())
  def test_precommand_refusal_blocks_connection_component_and_node_installer(self):
   p=self.prepare()
   import installer_adapter as native

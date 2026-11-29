@@ -6,8 +6,8 @@ R = pathlib.Path(__file__).resolve().parent
 HEX = R.parent
 SHA = json.loads((R / "packaged-source.json").read_text())["source_sha"]
 node = shutil.which("node")
-assert node and SHA == "c7c03100f700b18370b492fc112d074624fe59d5", SHA
-MANIFEST_SHA = "f95b6d153adddf4f8bd6a707f1faaa97217687f29db9b8e8b0948faa8c380294"
+assert node and SHA == "d8bdade12dd778d368ac00f4aa423c8d3e753f7b", SHA
+MANIFEST_SHA = "c4ca5724e1b3d04d8a7b7f729972797c871f43888f8a22ec69ec79bcf76af1db"
 assert hashlib.sha256((R / "packaged-source.json").read_bytes()).hexdigest() == MANIFEST_SHA, "CURRENT_MANIFEST_PIN_CHANGED"
 
 
