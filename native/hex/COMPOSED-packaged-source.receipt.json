@@ -1,11 +1,11 @@
 {
   "schema": "xiio.hex.composed-packaged-source/v1",
   "state": "COMPOSED_NOT_ACTIVATED",
-  "source_sha": "83c842549c089058af5ae0d5b6b89c5c09f2c26b",
-  "manifest_sha256": "c0aa5d43c5af9095cf5e75fe678e171590ed553f5fe45a4e7921629115200041",
+  "source_sha": "c7c03100f700b18370b492fc112d074624fe59d5",
+  "manifest_sha256": "f95b6d153adddf4f8bd6a707f1faaa97217687f29db9b8e8b0948faa8c380294",
   "installer_sha256": "5fbab338f09f1ee56ec8e32d94966905dfe7944143a3b980bf0c073a7a4e41cf",
   "payload_files": 7,
-  "destination": "native/hex/cli-source",
+  "destination": "/mnt/xiio-devforge/xi-io-cli-cube/compose-107/native/hex/cli-source",
   "production_baseline_sha": "89b9c418f6e161d9864bf891fd665b6a18f00dd2",
   "hard": [
     "COMPOSED != INSTALLED",

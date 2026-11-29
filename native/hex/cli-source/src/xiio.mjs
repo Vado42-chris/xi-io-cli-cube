@@ -330,7 +330,15 @@ async function ibalLocalPrompt(args=[],flags={}){
   const prompt=String(flags.prompt||args.join(' ')||'').trim();
   if(!prompt)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'PROMPT_REQUIRED',hard};
   const workspace=workspaceRoot(flags.workspace||null);
-  const base=String(flags.base||process.env.IBAL_OPERATOR_API_URL||'http://127.0.0.1:8801').replace(/\/$/,'');
+  const configuredBase=flags.base||process.env.IBAL_OPERATOR_API_URL;
+  let base;
+  if(configuredBase){
+    base=String(configuredBase).replace(/\/$/,'');
+  }else{
+    const port=Number(process.env.IBAL_OPERATOR_PORT||8801);
+    if(!Number.isSafeInteger(port)||port<1||port>65535)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_PORT_INVALID',hard};
+    base='http://127.0.0.1:'+port;
+  }
   if(!loopbackUrl(base+'/health'))return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_MUST_BE_LOOPBACK',hard};
   const token=ibalOperatorToken();
   if(!token)return{schema:'xiio.cli.ibal-local/v1',state:'FAIL',reason:'OPERATOR_TOKEN_UNAVAILABLE_OR_UNTRUSTED',hard};
