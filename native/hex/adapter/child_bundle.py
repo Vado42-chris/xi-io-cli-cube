@@ -106,6 +106,33 @@ def _safe_url(raw: object, allowed_hosts: frozenset[str], *,
     return raw
 
 
+PRIVATE_CUSTODY_REF_RE = re.compile(
+    r"^bins:resource:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+    r":sha256:[0-9a-f]{64}$"
+)
+
+
+def _is_private_custody_ref(raw: object) -> bool:
+    return isinstance(raw, str) and raw.startswith("bins:resource:")
+
+
+def _validate_payload_url(raw: object, allowed_hosts: frozenset[str], *,
+                          allow_private_custody: bool) -> None:
+    """Public URLs keep the existing contract unchanged.
+
+    A private custody reference is accepted only when the caller explicitly
+    opts in and the reference is the exact BINS resource+version form. It is
+    never an https URL, so it cannot pass the public host allowlist either.
+    """
+    if _is_private_custody_ref(raw):
+        _require(allow_private_custody, "BUNDLE_PRIVATE_CUSTODY_NOT_ENABLED")
+        _require(isinstance(raw, str) and len(raw) <= 300
+                 and PRIVATE_CUSTODY_REF_RE.match(raw) is not None,
+                 "BUNDLE_PRIVATE_CUSTODY_REF_INVALID")
+        return
+    _safe_url(raw, allowed_hosts)
+
+
 class _HTTPSRedirectOnly(urllib.request.HTTPRedirectHandler):
     def __init__(self, allowed_hosts: frozenset[str]):
         super().__init__()
@@ -153,7 +180,8 @@ def _fetch_https(url: str, dest: Path, limit: int,
 
 
 def load_bundle_profile(lock: Path, *,
-                        allowed_hosts: frozenset[str] | None = None):
+                        allowed_hosts: frozenset[str] | None = None,
+                        allow_private_custody: bool = False):
     """Read a pinned projection of existing per-product manifests, not an SSOT.
 
     The caller must obtain its trusted lock digest AND approved release hosts
@@ -297,7 +325,8 @@ def load_bundle_profile(lock: Path, *,
                  set(urls) == {entry.source for entry in manifest.entries},
                  "BUNDLE_PAYLOAD_COVERAGE_INVALID")
         for entry in manifest.entries:
-            _safe_url(urls[entry.source], allowed_hosts)
+            _validate_payload_url(urls[entry.source], allowed_hosts,
+                                  allow_private_custody=allow_private_custody)
             _require(entry.size <= MAX_ARTIFACT_BYTES,
                      "BUNDLE_ARTIFACT_SIZE_LIMIT")
             # Reuse only the safe non-destructive XDG transaction mode for this
@@ -462,7 +491,9 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                    env: dict[str, str] | None = None,
                    application_root: Path | None = None,
                    allowed_hosts: frozenset[str] | None = None,
-                   fetch=None, fail_after_product: int | None = None):
+                   fetch=None, fail_after_product: int | None = None,
+                   allow_private_custody: bool = False,
+                   private_custody_fetch=None):
     """Acquire all children, verify all bytes, then apply existing transactions.
 
     Effects are explicitly approved by the caller's exact bundled profile SHA.
@@ -470,7 +501,8 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
     """
     _require(isinstance(approved_lock_sha256, str) and
              SHA256.fullmatch(approved_lock_sha256), "BUNDLE_APPROVAL_INVALID")
-    profile = load_bundle_profile(lock, allowed_hosts=allowed_hosts)
+    profile = load_bundle_profile(lock, allowed_hosts=allowed_hosts,
+                                allow_private_custody=allow_private_custody)
     _require(profile["lock_sha256"] == approved_lock_sha256,
              "BUNDLE_APPROVAL_DIGEST_MISMATCH")
     application_roles = tuple(
@@ -559,7 +591,14 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                 for entry in manifest.entries:
                     output = root / entry.source
                     output.parent.mkdir(parents=True, exist_ok=True)
-                    fetcher(urls[entry.source], output, entry.size)
+                    source_url = urls[entry.source]
+                    if _is_private_custody_ref(source_url):
+                        _require(allow_private_custody, "BUNDLE_PRIVATE_CUSTODY_NOT_ENABLED")
+                        _require(callable(private_custody_fetch),
+                                 "BUNDLE_PRIVATE_FETCH_UNAVAILABLE")
+                        private_custody_fetch(source_url, output, entry.size, entry.sha256)
+                    else:
+                        fetcher(source_url, output, entry.size)
                     _require(not output.is_symlink() and output.is_file(),
                              "BUNDLE_DOWNLOADED_FILE_UNTRUSTED")
                     _require(output.stat().st_size == entry.size,
@@ -568,7 +607,8 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                              "BUNDLE_DOWNLOADED_DIGEST_MISMATCH")
                 verify_payload(manifest, root)
                 staged[role] = root
-            _require(load_bundle_profile(lock, allowed_hosts=allowed_hosts)["lock_sha256"]
+            _require(load_bundle_profile(lock, allowed_hosts=allowed_hosts,
+                                allow_private_custody=allow_private_custody)["lock_sha256"]
                      == approved_lock_sha256, "BUNDLE_LOCK_CHANGED_AFTER_ACQUISITION")
 
             plans = []
