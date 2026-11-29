@@ -383,6 +383,44 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(len(fetched), 3)
         self.assertFalse((Path(f.env["XDG_DATA_HOME"]) / "xi-io/unrelated/unrelated.bin").exists())
 
+    def test_private_bundle_reads_repeated_source_once_for_distinct_destinations(self):
+        f = self.fixture().child("sam-law", fixture=False)
+        row = f.rows[0]
+        path = f.root / row["manifest"]
+        manifest = json.loads(path.read_text())
+        entry = manifest["payload"][0]
+        manifest["payload"].append({**entry, "destination": "xi-io/sam-law/copy.bin"})
+        raw = json.dumps(manifest).encode()
+        path.write_bytes(raw)
+        row["manifest_sha256"] = sha(raw)
+        source = entry["source"]
+        content = f.payloads[row["payload_urls"][source]]
+        locator = "bins:resource:fixture:sha256:" + entry["sha256"]
+        row["payload_urls"][source] = locator
+        lock, digest = f.product_lock(fixture=False, product_root_role="sam-law")
+        reads = []
+
+        class PrivatePort:
+            def qualify(self, expected):
+                if expected != digest:
+                    raise AssertionError("wrong lock")
+
+            def fetch(self, url, output, size, *, approved_lock_sha256):
+                self.qualify(approved_lock_sha256)
+                if (url, size) != (locator, len(content)):
+                    raise AssertionError("wrong payload")
+                reads.append(url)
+                with output.open("xb") as out:
+                    out.write(content)
+
+        result = _install_bundle(lock, approved_lock_sha256=digest, env=f.env,
+                                 private_bins=PrivatePort())
+        self.assertEqual(result["receipt_count"], 1)
+        self.assertEqual(reads, [locator])
+        for item in manifest["payload"]:
+            self.assertEqual((Path(f.env["XDG_DATA_HOME"]) / item["destination"]).read_bytes(),
+                             content)
+
     def test_precommand_noexec_before_download_and_first_product_effect(self):
         f = self.fixture()
         f.child("cli")

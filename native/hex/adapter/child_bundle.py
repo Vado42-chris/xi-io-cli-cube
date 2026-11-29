@@ -590,16 +590,21 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                 manifest, urls, _deps = profile["products"][role]
                 root = Path(tmp) / role
                 root.mkdir(mode=0o700)
+                downloaded_sources = set()
                 for entry in manifest.entries:
                     output = root / entry.source
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    fetcher(urls[entry.source], output, entry.size)
+                    if private_bins is None or entry.source not in downloaded_sources:
+                        output.parent.mkdir(parents=True, exist_ok=True)
+                        fetcher(urls[entry.source], output, entry.size)
+                    # A repeated source is reused only within this staging root,
+                    # and must still match this row's independently pinned bytes.
                     _require(not output.is_symlink() and output.is_file(),
                              "BUNDLE_DOWNLOADED_FILE_UNTRUSTED")
                     _require(output.stat().st_size == entry.size,
                              "BUNDLE_DOWNLOADED_SIZE_MISMATCH")
                     _require(sha256_file(output) == entry.sha256,
                              "BUNDLE_DOWNLOADED_DIGEST_MISMATCH")
+                    downloaded_sources.add(entry.source)
                 verify_payload(manifest, root)
                 staged[role] = root
             _require(load_bundle_profile(lock, allowed_hosts=allowed_hosts,
