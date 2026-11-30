@@ -73,7 +73,7 @@ def _bound_private_transport(value: object) -> dict:
     canonical_origin = f"{parsed.scheme}://{parsed.netloc}"
     _require((parsed.scheme == "https" or (parsed.scheme == "http" and is_loopback))
              and hostname and not parsed.username and not parsed.password
-             and port in (None, *range(1, 65536))
+             and (port is None or 1 <= port <= 65535)
              and not parsed.query and not parsed.fragment
              and parsed.path in ("", "/")
              and origin == canonical_origin,
