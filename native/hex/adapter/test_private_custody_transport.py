@@ -52,7 +52,7 @@ class FixturePort:
 
     def admit_read(self, *, release, **pin):
         k = pin["resource_ref"].rsplit(":", 1)[-1]
-        if k not in self.authorized or release != REVIEW or pin != self.pins[k]:
+        if k not in self.authorized or release != receiver._private_release_identity(REVIEW) or pin != self.pins[k]:
             raise PermissionError("denied by fixture")
         return {} if self.incomplete else {h: "fixture:" + k for h in REQUIRED_ADMISSION_HEADERS}
 
