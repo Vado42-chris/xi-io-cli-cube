@@ -11,10 +11,10 @@
   },
   "kernel": {
     "repository": "Vado42-chris/xi-io_installer",
-    "ref": "547d8718b8208dddab882e440bb68709ada76493",
+    "ref": "7768544865e6429c10da32153b41a22d7dfabefe",
     "acceptance_state": "ACCEPTED_MAIN",
-    "owner_pr": 59,
-    "acceptance_note": "Accepted Installer #51 complete kernel adoption: dependency exports reopened before BOUND compilation, with all intervening CLI verification, receipt digest and activation semantics conserved unchanged. Preserves unique dependency service identity and consume-time export verification before runtime activation. Current main also includes accepted Installer #59 private-artifact acquisition; Cube's native receiver consumes the exact owner Git blob through its managed kernel package, without maintaining a second acquisition implementation. Ward admission and BINS exact-version readback remain required at runtime.",
+    "owner_pr": 51,
+    "acceptance_note": "Accepted Installer #51 complete kernel adoption: dependency exports reopened before BOUND compilation, with all intervening CLI verification, receipt digest and activation semantics conserved unchanged. Preserves unique dependency service identity and consume-time export verification before runtime activation.",
     "accepted_generation_history": [
       {
         "owner_pr": 18,
@@ -89,11 +89,6 @@
       {
         "owner_pr": 51,
         "merge_ref": "7768544865e6429c10da32153b41a22d7dfabefe",
-        "status": "ACCEPTED_PREDECESSOR"
-      },
-      {
-        "owner_pr": 59,
-        "merge_ref": "547d8718b8208dddab882e440bb68709ada76493",
         "status": "CURRENT_ACCEPTED_MAIN"
       }
     ],
@@ -106,11 +101,10 @@
       "dependency_receipt_verification.py": "c1b51cb17a2663b97f6b5668d24676fd83fec5cc",
       "diagnostics.py": "e173b12fb42b7e33f9e7dd7379491d7048e8e520",
       "discovery.py": "6b84520098dea4cef3cbf6249fc2437b2184dd14",
-      "managed_update_cli.py": "89d697e0aae559ffa8d3756179279990e483fa26",
       "managed_update.py": "9b1a9965a54472af9d635b08cfb94fdbbe201caf",
+      "managed_update_cli.py": "89d697e0aae559ffa8d3756179279990e483fa26",
       "manifest.py": "f49286944b78f158a1eddf9745782929c9fa9571",
       "observability.py": "27478747baf903ae13d7c3fb0cde862d4ff08287",
-      "private_acquisition.py": "75ca07f5185647ab194d4352f5e8dd49209a5110",
       "redaction.py": "11372bf25339d76d56fc230f7ae1548e8d79a145",
       "running_generation.py": "b79bd3b6901dcfd9c6e7419a2afd4e9972353af5",
       "runtime_activation.py": "ac7c76fd01d3668e9a335fe7a8ff98bbc601d4ea",
