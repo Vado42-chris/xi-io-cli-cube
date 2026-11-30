@@ -18,6 +18,65 @@ class ReleaseBindingTests(unittest.TestCase):
   release={"schema":"xiio.framework.distributable-release-projection/v1","release_ref":"release:1","product_ref":"product-demo","release_generation":"g1","approved_lock_sha256":sha,"provider_hosts":["releases.example.test"],"entrypoint_qualification_ref":"entrypoint:proof:g1","lifecycle":"DISTRIBUTABLE","effect_authority":False}
   adopter={"schema":"xiio.framework.release-adopter-lock/v1","adopter_lock_ref":"adopter:hex:1","consumer_ref":"consumer:hex","product_ref":"product-demo","release_ref":"release:1","release_generation":"g1","approved_lock_sha256":sha,"provider_hosts":["releases.example.test"],"entrypoint_qualification_ref":"entrypoint:proof:g1","state":"ADOPTED_CURRENT","effect_authority":False}
   return td,lock,release,adopter
+ def test_framework_private_distribution_empty_hosts_uses_existing_private_fetch(self):
+  td,lock,r,a=self.fixture();self.addCleanup(td.cleanup)
+  private_transport={
+   "schema":"xiio.framework.private-bins-transport/v1",
+   "custody_authority":"BINS_LOCAL_FILE_CUSTODY",
+   "ward_admission_required":True,
+   "endpoint_origin":"http://127.0.0.1:5187",
+  }
+  binding={
+   "schema":"xiio.release-distribution-lock/v1",
+   "product_ref":"product-demo","consumer_ref":"consumer:hex",
+   "release_ref":"release:private","release_generation":"g-private",
+   "approved_lock_sha256":hashlib.sha256(lock.read_bytes()).hexdigest(),
+   "provider_hosts":[],"transport_mode":"PRIVATE_BINS_CUSTODY",
+   "private_transport":private_transport,
+   "entrypoint_qualification_ref":"entrypoint:private",
+   "lifecycle":"DISTRIBUTABLE","adopter_current":True,
+   "effect_authority":False,"installed":False,
+  }
+  manifest=type("Manifest",(),{"product_id":"product-demo"})()
+  profile={"products":{"demo":(manifest,{},())}}
+  fetch=lambda *_args:None
+  expected={"state":"INSTALL_BOUND_PRIVATE"}
+  with patch("native.hex.adapter.release_binding.load_bundle_profile",return_value=profile) as load, \\
+       patch("native.hex.adapter.release_binding._install_bound_release",return_value=expected) as install:
+   out=install_from_distribution_reader(
+    lock,product_ref="product-demo",consumer_ref="consumer:hex",
+    read_release_distribution=lambda **_:binding,fetch=fetch,
+   )
+  self.assertEqual(out,expected)
+  load.assert_called_once_with(
+   Path(lock),allowed_hosts=frozenset(),private_transport=private_transport
+  )
+  self.assertEqual(install.call_args.kwargs["binding"]["transport_mode"],"PRIVATE_BINS_CUSTODY")
+  self.assertEqual(install.call_args.kwargs["binding"]["provider_hosts"],[])
+  self.assertEqual(install.call_args.kwargs["binding"]["private_transport"],private_transport)
+  self.assertIs(install.call_args.kwargs["fetch"],fetch)
+
+ def test_public_distribution_still_rejects_empty_provider_hosts(self):
+  td,lock,r,a=self.fixture();self.addCleanup(td.cleanup)
+  binding={
+   "schema":"xiio.release-distribution-lock/v1",
+   "product_ref":"product-demo","consumer_ref":"consumer:hex",
+   "release_ref":"release:public","release_generation":"g-public",
+   "approved_lock_sha256":hashlib.sha256(lock.read_bytes()).hexdigest(),
+   "provider_hosts":[],"entrypoint_qualification_ref":"entrypoint:public",
+   "lifecycle":"DISTRIBUTABLE","adopter_current":True,
+   "effect_authority":False,"installed":False,
+  }
+  with patch("native.hex.adapter.release_binding.load_bundle_profile") as load, \\
+       patch("native.hex.adapter.release_binding._install_bound_release") as install:
+   with self.assertRaisesRegex(BundleError,"^BUNDLE_RELEASE_HOST_BINDING_MISMATCH$"):
+    install_from_distribution_reader(
+     lock,product_ref="product-demo",consumer_ref="consumer:hex",
+     read_release_distribution=lambda **_:binding,
+   )
+  load.assert_not_called()
+  install.assert_not_called()
+
  def test_exact_binding_reaches_existing_installer(self):
   td,lock,r,a=self.fixture();self.addCleanup(td.cleanup)
   with patch('native.hex.adapter.release_binding.install_bundle',return_value={"state":"INSTALLED_BYTES_VERIFIED","profile_id":"demo","roles":["demo"]}) as install:
