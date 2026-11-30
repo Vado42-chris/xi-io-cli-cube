@@ -27,20 +27,27 @@ class ConnectionDelivery(unittest.TestCase):
   r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertTrue(r['ok'],r);return r['result']
  def act(self,p,action='apply'):
   return self.call({'action':action,'plan_id':p['plan_id'],'approval_digest':p['approval_digest'],'approved':True})
- def assert_current_cli_contract(self):
+ def assert_installed_connection_refuses_without_authority(self):
   m=json.loads((SOURCE/'connection/SOURCE.json').read_text());self.assertEqual(m['ref'],SB);self.assertEqual(len(m['files']),5)
   for row in m['files']:
    p=self.prefix/'connection/switchboard'/SB/row['path'];self.assertEqual(sha(p),row['sha256']);self.assertEqual(p.stat().st_nlink,1);self.assertEqual(p.stat().st_mode&0o022,0)
-  launcher=self.prefix/'bin/xi-io-cli'
-  # The accepted CLI no longer exposes the obsolete connect command. Delivery
-  # must preserve that contract rather than resurrecting a removed module.
-  for extra in ({},{'XIIO_DEVICE_REF':'invalid-negative-test','XIIO_DEVICE_BROKER_URL':'https://invalid.example','XIIO_DEVICE_PORTS_MODULE':str(self.home/'absent-ports.mjs')}):
-   r=subprocess.run([str(launcher),'connect'],env={**self.env,**extra},capture_output=True,text=True,timeout=15);self.assertEqual(r.returncode,2,r.stdout+r.stderr);v=json.loads(r.stdout)
-   self.assertEqual(v['schema'],'xiio.cli.error/v1');self.assertEqual(v['state'],'FAIL');self.assertEqual(v['reason'],'UNKNOWN_COMMAND');self.assertEqual(v['command'],'connect')
+  launcher=self.prefix/'bin/xi-io-connect'
+  self.assertTrue(launcher.is_file())
+  for extra,want_state,want_red in (
+    ({},'CONFIGURATION_REQUIRED','EXISTING_DEVICE_BROKER_AND_WARD_PORTS_REQUIRED'),
+    ({'XIIO_DEVICE_REF':'invalid-negative-test','XIIO_DEVICE_BROKER_URL':'https://invalid.example','XIIO_DEVICE_PORTS_MODULE':str(self.home/'absent-ports.mjs')},'BLOCKED','NATIVE_DEVICE_REF_UNBOUND'),
+  ):
+   r=subprocess.run([str(launcher)],env={**self.env,**extra},capture_output=True,text=True,timeout=15)
+   self.assertEqual(r.returncode,3,r.stdout+r.stderr)
+   self.assertFalse(r.stdout if extra else r.stderr)
+   v=json.loads(r.stderr if extra else r.stdout)
+   self.assertEqual(v['state'],want_state);self.assertEqual(v['firstRed'],want_red)
+   for flag in ('connected','execution_verified','returnCertified','brokerReturned'):
+    self.assertIs(v.get(flag,False),False)
   self.assertFalse((self.home/'absent-ports.mjs').exists());self.assertFalse((self.home/'config').exists())
  def test_fresh_offline_install_reaches_exact_native_without_auth(self):
   p=self.prepare();self.assertEqual(p['payload']['manifest']['source_sha'],REF);self.assertEqual(len(p['payload']['manifest']['files']),len(MANIFEST['files']))
-  r=self.act(p);self.assertTrue(r['ok'],r);self.assertEqual(r['result']['phase'],'INSTALLED_READBACK_VERIFIED');self.assert_current_cli_contract()
+  r=self.act(p);self.assertTrue(r['ok'],r);self.assertEqual(r['result']['phase'],'INSTALLED_READBACK_VERIFIED');self.assert_installed_connection_refuses_without_authority()
  def test_six_file_prior_receipts_refuse_uncertain_seven_file_update_without_retry(self):
   with Fixture() as f:
    self.prefix=f.prefix
@@ -61,13 +68,14 @@ class ConnectionDelivery(unittest.TestCase):
   self.assertNotEqual(updated,old)
   self.assertEqual((self.prefix/'previous').read_text().strip(),old)
   self.assertEqual(snapshot(old_root),before)
-  self.assertTrue((self.prefix/'connection/switchboard'/SB/'scripts/device-native-consumer.mjs').is_file())
+  self.assert_installed_connection_refuses_without_authority()
   result=self.act(plan,'rollback');self.assertTrue(result['ok'],result)
   self.assertEqual(result['result']['phase'],'ROLLED_BACK')
   self.assertEqual(pointer.read_text().strip(),old)
   self.assertEqual((self.prefix/'previous').read_text().strip(),updated)
   self.assertEqual(snapshot(old_root),before)
   self.assertFalse((self.prefix/'connection/switchboard'/SB/'scripts/device-native-consumer.mjs').exists())
+  self.assertFalse((self.prefix/'bin/xi-io-connect').exists())
   readback=self.call({'action':'readback','plan_id':plan['plan_id']})
   self.assertTrue(readback['ok'],readback)
   self.assertEqual(readback['result']['readback']['source_sha'],legacy.LEGACY_SHA)
