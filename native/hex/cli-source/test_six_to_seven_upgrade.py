@@ -43,6 +43,33 @@ def require_ok(process, label):
     assert process.returncode == 0, label + ': ' + process.stdout + '\n' + process.stderr
     return json.loads(process.stdout)
 
+def seed_exact_pr15_predecessor(prefix, node):
+    """Stage the same verified six-file owner fixture for both test entrypoints."""
+    for relative, expected in PR15_FILES.items():
+        assert digest((PR15 / relative).read_bytes()) == expected, 'PR15_SOURCE_DRIFT:' + relative
+    legacy_name = LEGACY_SHA[:12] + '-20261128T140000Z-pr15'
+    previous = prefix / 'versions' / legacy_name
+    previous.mkdir(parents=True)
+    for relative in PR15_FILES:
+        out = previous / relative
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PR15 / relative, out)
+        out.chmod(0o600)
+    node_detail = require_ok(run([node, '-p', 'JSON.stringify({platform:process.platform,node:process.versions.node})'], os.environ.copy()), 'historical fixture Node identity')
+    receipt = {
+        'schema': 'xiio.cli.install-receipt/v2', 'repo': 'Vado42-chris/xi-io-cli',
+        'ref': LEGACY_SHA, 'source_sha': LEGACY_SHA,
+        'generation': legacy_name, 'prefix': str(prefix),
+        'platform': node_detail['platform'], 'node': node_detail['node'],
+        'files': PR15_FILES,
+    }
+    receipt_path = previous / 'install-receipt.json'
+    receipt_path.write_text(json.dumps(receipt, sort_keys=True) + '\n')
+    receipt_path.chmod(0o600)
+    pointer = prefix / 'current'
+    pointer.write_text(legacy_name + '\n'); pointer.chmod(0o600)
+    return legacy_name, previous, pointer
+
 def main():
     node = shutil.which('node')
     assert node, 'NODE_22_REQUIRED'
@@ -53,8 +80,6 @@ def main():
     assert len(manifest['files']) == 7, 'SEVEN_FILE_SUCCESSOR_REQUIRED'
     assert 'src/runtime-gate.mjs' in manifest['files'], 'RUNTIME_GATE_MISSING'
     assert 'src/runtime-gate.mjs' not in PR15_FILES, 'PR15_PREDECESSOR_UNEXPECTED'
-    for relative, expected in PR15_FILES.items():
-        assert digest((PR15 / relative).read_bytes()) == expected, 'PR15_SOURCE_DRIFT:' + relative
 
     platform = require_ok(run([node, '-p', 'JSON.stringify({platform:process.platform,node:process.versions.node})'], os.environ.copy()), 'node platform')
     with tempfile.TemporaryDirectory(prefix='xiio-cli-six-to-seven-') as temp:
@@ -63,27 +88,7 @@ def main():
         home.mkdir(); config.mkdir()
         config_file = config / 'settings.json'
         config_file.write_text('{"retain":"user-preferences"}\n')
-        legacy_name = LEGACY_SHA[:12] + '-20261128T140000Z-pr15'
-        previous = prefix / 'versions' / legacy_name
-        previous.mkdir(parents=True)
-        for relative in PR15_FILES:
-            out = previous / relative
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(PR15 / relative, out)
-            out.chmod(0o600)
-        node_detail = json.loads(run([node, '-p', 'JSON.stringify({platform:process.platform,node:process.versions.node})'], os.environ.copy()).stdout)
-        receipt = {
-            'schema': 'xiio.cli.install-receipt/v2', 'repo': 'Vado42-chris/xi-io-cli',
-            'ref': LEGACY_SHA, 'source_sha': LEGACY_SHA,
-            'generation': legacy_name, 'prefix': str(prefix),
-            'platform': node_detail['platform'], 'node': node_detail['node'],
-            'files': PR15_FILES,
-        }
-        receipt_path = previous / 'install-receipt.json'
-        receipt_path.write_text(json.dumps(receipt, sort_keys=True) + '\n')
-        receipt_path.chmod(0o600)
-        pointer = prefix / 'current'
-        pointer.write_text(legacy_name + '\n'); pointer.chmod(0o600)
+        legacy_name, previous, pointer = seed_exact_pr15_predecessor(prefix, node)
         original = changed(previous)
         user_original = config_file.read_bytes()
         env = {**os.environ, 'HOME': str(home), 'XIIO_CONFIG_DIR': str(config), 'NODE_OPTIONS': ''}

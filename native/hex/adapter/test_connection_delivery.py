@@ -2,7 +2,7 @@
 No credentials, ports implementation, device enrollment, service or network supplied.
 The existing PR15 fixture supplies prior six-file generations; no parallel installer.
 """
-import hashlib,json,os,shutil,subprocess,tempfile,unittest
+import hashlib,importlib.util,json,os,shutil,subprocess,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
 from test_launcher_repair import Fixture,NODE
@@ -50,6 +50,27 @@ class ConnectionDelivery(unittest.TestCase):
    self.assertFalse(r['ok']);self.assertEqual(r['error'],'OUTCOME_UNCERTAIN_CHECK_SAVED_STATE_DO_NOT_RETRY')
    self.assertEqual((self.prefix/'current').read_text(),old)
    after=snapshot(self.prefix/'versions');self.assertEqual({k:after[k] for k in before},before);self.assertEqual((self.prefix/'bin/xi-io-cli').read_bytes(),launcher);self.assertEqual(sha(Path(NODE)),node)
+ def test_supported_pr15_six_file_predecessor_upgrades_and_rolls_back(self):
+  spec=importlib.util.spec_from_file_location('exact_pr15_migration_fixture',SOURCE/'test_six_to_seven_upgrade.py')
+  legacy=importlib.util.module_from_spec(spec);spec.loader.exec_module(legacy)
+  old,old_root,pointer=legacy.seed_exact_pr15_predecessor(self.prefix,NODE)
+  before=snapshot(old_root);plan=self.prepare();result=self.act(plan)
+  self.assertTrue(result['ok'],result)
+  self.assertEqual(result['result']['phase'],'INSTALLED_READBACK_VERIFIED')
+  updated=pointer.read_text().strip()
+  self.assertNotEqual(updated,old)
+  self.assertEqual((self.prefix/'previous').read_text().strip(),old)
+  self.assertEqual(snapshot(old_root),before)
+  self.assertTrue((self.prefix/'connection/switchboard'/SB/'scripts/device-native-consumer.mjs').is_file())
+  result=self.act(plan,'rollback');self.assertTrue(result['ok'],result)
+  self.assertEqual(result['result']['phase'],'ROLLED_BACK')
+  self.assertEqual(pointer.read_text().strip(),old)
+  self.assertEqual((self.prefix/'previous').read_text().strip(),updated)
+  self.assertEqual(snapshot(old_root),before)
+  self.assertFalse((self.prefix/'connection/switchboard'/SB/'scripts/device-native-consumer.mjs').exists())
+  readback=self.call({'action':'readback','plan_id':plan['plan_id']})
+  self.assertTrue(readback['ok'],readback)
+  self.assertEqual(readback['result']['readback']['source_sha'],legacy.LEGACY_SHA)
  def test_changed_prior_receipt_is_not_accepted_as_rollback_denominator(self):
   p=self.prepare();self.assertTrue(self.act(p)['ok']);old=(self.prefix/'current').read_text().strip();p2=self.prepare();self.assertTrue(self.act(p2)['ok']);current=(self.prefix/'current').read_bytes()
   receipt=self.prefix/'versions'/old/'install-receipt.json';value=json.loads(receipt.read_text());victim=next(iter(MANIFEST['files']));value['files'].pop(victim);receipt.write_text(json.dumps(value))
