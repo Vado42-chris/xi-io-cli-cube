@@ -126,10 +126,9 @@ def _validate_url_spelling(raw: object) -> None:
 
 
 def _safe_url(raw: object, allowed_hosts: frozenset[str], *,
-              redirect: bool = False, private_bins: bool = False,
-              private_transport: bool = False) -> str:
+              redirect: bool = False, private_transport: bool = False) -> str:
     _validate_url_spelling(raw)
-    if private_bins or private_transport:
+    if private_transport:
         # Resource identity is not a transport hostname. Private mode is
         # selected only by the verified Framework distribution projection.
         _require(isinstance(raw, str) and re.fullmatch(
@@ -198,29 +197,20 @@ def _fetch_https(url: str, dest: Path, limit: int,
 
 def load_bundle_profile(lock: Path, *,
                         allowed_hosts: frozenset[str] | None = None,
-                        private_bins=None, private_transport=None):
+                        private_transport=None):
     """Read a pinned projection of existing per-product manifests, not an SSOT.
 
     The caller must obtain its trusted lock digest AND approved release hosts
     from its current installed release authority. Neither the lock nor the
     provider hostname itself establishes release, Work or effect authority.
     """
-    _require(private_bins is None or private_transport is None,
-             "BUNDLE_PRIVATE_TRANSPORT_AMBIGUOUS")
     if private_transport is not None:
         private_transport = _bound_private_transport(private_transport)
         _require(allowed_hosts in (None, frozenset()),
                  "BUNDLE_PRIVATE_PUBLIC_PROVIDER_MIXED")
         allowed_hosts = frozenset()
-    elif private_bins is None:
-        allowed_hosts = _bound_release_hosts(allowed_hosts)
     else:
-        _require(callable(getattr(private_bins, "qualify", None)) and
-                 callable(getattr(private_bins, "fetch", None)),
-                 "BUNDLE_PRIVATE_PROVIDER_UNBOUND")
-        _require(allowed_hosts in (None, frozenset()),
-                 "BUNDLE_PRIVATE_PUBLIC_PROVIDER_MIXED")
-        allowed_hosts = frozenset()
+        allowed_hosts = _bound_release_hosts(allowed_hosts)
     lock = Path(lock)
     raw = _safe_existing_file(lock, MAX_LOCK_BYTES)
     try:
@@ -232,7 +222,7 @@ def load_bundle_profile(lock: Path, *,
     base_fields = {"schema_version", "profile_id", "fixture", "products"}
     profile_mode = profile.get("profile_mode", "suite")
     _require(profile_mode in ("suite", "product"), "BUNDLE_PROFILE_MODE_INVALID")
-    if private_bins is not None or private_transport is not None:
+    if private_transport is not None:
         _require(profile_mode == "product" and profile.get("fixture") is False,
                  "BUNDLE_PRIVATE_RELEASE_PROFILE_REQUIRED")
     if profile_mode == "suite":
@@ -361,9 +351,8 @@ def load_bundle_profile(lock: Path, *,
                  "BUNDLE_PAYLOAD_COVERAGE_INVALID")
         for entry in manifest.entries:
             _safe_url(urls[entry.source], allowed_hosts,
-                      private_bins=private_bins is not None,
                       private_transport=private_transport is not None)
-            if private_bins is not None or private_transport is not None:
+            if private_transport is not None:
                 _require(urls[entry.source].endswith(":sha256:" + entry.sha256),
                          "BUNDLE_PRIVATE_PAYLOAD_DIGEST_MISMATCH")
             _require(entry.size <= MAX_ARTIFACT_BYTES,
@@ -537,7 +526,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                    application_root: Path | None = None,
                    allowed_hosts: frozenset[str] | None = None,
                    fetch=None, fail_after_product: int | None = None,
-                   private_bins=None, private_transport=None):
+                   private_transport=None):
     """Acquire all children, verify all bytes, then apply existing transactions.
 
     Effects are explicitly approved by the caller's exact bundled profile SHA.
@@ -545,21 +534,12 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
     """
     _require(isinstance(approved_lock_sha256, str) and
              SHA256.fullmatch(approved_lock_sha256), "BUNDLE_APPROVAL_INVALID")
-    _require(private_bins is None or private_transport is None,
-             "BUNDLE_PRIVATE_TRANSPORT_AMBIGUOUS")
     if private_transport is not None:
         private_transport = _bound_private_transport(private_transport)
         _require(allowed_hosts in (None, frozenset()) and callable(fetch),
                  "BUNDLE_PRIVATE_FETCH_UNBOUND")
         allowed_hosts = frozenset()
-    elif private_bins is not None:
-        _require(fetch is None
-                 and callable(getattr(private_bins, "qualify", None))
-                 and callable(getattr(private_bins, "fetch", None)),
-                 "BUNDLE_PRIVATE_PROVIDER_UNBOUND")
-        private_bins.qualify(approved_lock_sha256)
     profile = load_bundle_profile(lock, allowed_hosts=allowed_hosts,
-                                  private_bins=private_bins,
                                   private_transport=private_transport)
     _require(profile["lock_sha256"] == approved_lock_sha256,
              "BUNDLE_APPROVAL_DIGEST_MISMATCH")
@@ -637,10 +617,9 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
         _require(st_desc.st_ino == st_path.st_ino and st_desc.st_dev == st_path.st_dev,
                  "BUNDLE_STATE_ROOT_UNTRUSTED")
 
-        fetcher = (lambda url, path, size: private_bins.fetch(
-            url, path, size, approved_lock_sha256=approved_lock_sha256)) if private_bins is not None \
-            else (fetch if private_transport is not None else
-                  (fetch or (lambda url, path, size: _fetch_https(url, path, size, allowed_hosts))))
+        fetcher = fetch if private_transport is not None else (
+            fetch or (lambda url, path, size: _fetch_https(url, path, size, allowed_hosts))
+        )
         _require(callable(fetcher), "BUNDLE_FETCH_UNAVAILABLE")
 
         with tempfile.TemporaryDirectory(prefix="xiio-stage-", dir=state_root) as tmp:
@@ -653,7 +632,7 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                 downloaded_sources = set()
                 for entry in manifest.entries:
                     output = root / entry.source
-                    if (private_bins is None and private_transport is None) or entry.source not in downloaded_sources:
+                    if private_transport is None or entry.source not in downloaded_sources:
                         output.parent.mkdir(parents=True, exist_ok=True)
                         fetcher(urls[entry.source], output, entry.size)
                     # A repeated source is reused only within this staging root,
@@ -668,7 +647,6 @@ def install_bundle(lock: Path, *, approved_lock_sha256: str,
                 verify_payload(manifest, root)
                 staged[role] = root
             _require(load_bundle_profile(lock, allowed_hosts=allowed_hosts,
-                                         private_bins=private_bins,
                                          private_transport=private_transport)["lock_sha256"]
                      == approved_lock_sha256, "BUNDLE_LOCK_CHANGED_AFTER_ACQUISITION")
 
