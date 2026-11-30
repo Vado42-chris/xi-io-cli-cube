@@ -38,7 +38,7 @@ test('kernel closure stays byte-identical to its pinned owner manifest',()=>{
  assert.equal(adoption.kernel.ref,'7768544865e6429c10da32153b41a22d7dfabefe');
  assert.equal(adoption.kernel.acceptance_state,'ACCEPTED_MAIN');
  assert.equal(adoption.kernel.owner_pr,51);
- assert.deepEqual(adoption.kernel.accepted_generation_history.map(x=>x.owner_pr),[18,21,30,31,32,34,35,36,37,38,39,40,42,43,51]);
+ assert.deepEqual(adoption.kernel.accepted_generation_history.map(x=>x.owner_pr),[18,21,30,31,32,34,35,36,37,38,39,40,42,43,51,59]);
  assert.equal(adoption.kernel.accepted_generation_history.at(-1).merge_ref,adoption.kernel.ref);
  assert.equal(adoption.kernel.accepted_generation_history.at(-1).status,'CURRENT_ACCEPTED_MAIN');
  assert.match(adoption.kernel.currentness_rule,/cannot downgrade currentness/);
