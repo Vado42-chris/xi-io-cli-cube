@@ -147,7 +147,7 @@ class NativeProductReceiverTests(unittest.TestCase):
             },
         )
         one, two, three = self.patches()
-        with one, two, three:
+        with one, two, three as profile_reader:
             with self.assertRaisesRegex(
                 receiver.ProductReceiverError,
                 "^PRODUCT_PRIVATE_PUBLIC_HOSTS_MIXED$",
@@ -158,12 +158,12 @@ class NativeProductReceiverTests(unittest.TestCase):
                     framework_generation="c" * 40,
                     node=self.node,
                 )
-        three.assert_not_called()
+        profile_reader.assert_not_called()
 
     def test_public_mode_still_rejects_empty_provider_hosts(self):
         self.binding["provider_hosts"] = []
         one, two, three = self.patches()
-        with one, two, three:
+        with one, two, three as profile_reader:
             with self.assertRaisesRegex(
                 receiver.ProductReceiverError,
                 "^PRODUCT_RELEASE_PROVIDER_BINDING_INVALID$",
@@ -174,7 +174,7 @@ class NativeProductReceiverTests(unittest.TestCase):
                     framework_generation="c" * 40,
                     node=self.node,
                 )
-        three.assert_not_called()
+        profile_reader.assert_not_called()
 
     def test_private_mode_rejects_missing_or_malformed_transport_before_profile_parse(self):
         self.binding.update(
@@ -205,7 +205,7 @@ class NativeProductReceiverTests(unittest.TestCase):
             with self.subTest(private_transport=private_transport):
                 self.binding["private_transport"] = private_transport
                 one, two, three = self.patches()
-                with one, two, three:
+                with one, two, three as profile_reader:
                     with self.assertRaisesRegex(
                         receiver.ProductReceiverError,
                         "^PRODUCT_PRIVATE_TRANSPORT_UNVERIFIED$",
@@ -216,7 +216,7 @@ class NativeProductReceiverTests(unittest.TestCase):
                             framework_generation="c" * 40,
                             node=self.node,
                         )
-                three.assert_not_called()
+                profile_reader.assert_not_called()
 
     def test_suite_lock_refuses_before_framework_reader(self):
         value = json.loads(self.lock.read_text(encoding="utf-8"))
