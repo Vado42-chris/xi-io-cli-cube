@@ -10,6 +10,7 @@ HERE=Path(__file__).resolve().parent
 SOURCE=HERE.parent/'cli-source'
 MANIFEST=json.loads((SOURCE/'packaged-source.json').read_text())
 REF=MANIFEST['source_sha']
+CURRENT_REQUIRED_MODULE='src/runtime-integrity.mjs'
 SB='ffbcd216d4c673de826242662271add63112c49a'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def snapshot(root):
@@ -54,11 +55,11 @@ class ConnectionDelivery(unittest.TestCase):
    self.assertTrue(self.call({'action':'readback','plan_id':p['plan_id']})['ok'])
  def test_changed_prior_receipt_is_not_accepted_as_rollback_denominator(self):
   p=self.prepare();self.assertTrue(self.act(p)['ok']);old=(self.prefix/'current').read_text().strip();p2=self.prepare();self.assertTrue(self.act(p2)['ok']);current=(self.prefix/'current').read_bytes()
-  receipt=self.prefix/'versions'/old/'install-receipt.json';value=json.loads(receipt.read_text());value['files'].pop('src/local-ops.mjs');receipt.write_text(json.dumps(value))
+  receipt=self.prefix/'versions'/old/'install-receipt.json';value=json.loads(receipt.read_text());self.assertIn(CURRENT_REQUIRED_MODULE,MANIFEST['files']);value['files'].pop(CURRENT_REQUIRED_MODULE);receipt.write_text(json.dumps(value))
   r=self.act(p2,'rollback');self.assertFalse(r['ok']);self.assertEqual(r['error'],'INSTALLED_STATE_DRIFT');self.assertEqual((self.prefix/'current').read_bytes(),current)
  def test_missing_current_module_refuses_without_destination_effect(self):
   bundle=self.home/'isolated-bundle';shutil.copytree(HERE,bundle/'adapter',ignore=shutil.ignore_patterns('__pycache__'));shutil.copytree(SOURCE,bundle/'cli-source');self.adapter=bundle/'adapter/installer_adapter.py'
-  (bundle/'cli-source/src/local-ops.mjs').unlink();r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertFalse(r['ok']);self.assertFalse(self.prefix.exists())
+  self.assertIn(CURRENT_REQUIRED_MODULE,MANIFEST['files']);(bundle/'cli-source'/CURRENT_REQUIRED_MODULE).unlink();r=self.call({'action':'prepare','prefix':str(self.prefix),'node':NODE,'components':['cli']});self.assertFalse(r['ok']);self.assertFalse(self.prefix.exists())
  def test_precommand_refusal_blocks_connection_component_and_node_installer(self):
   p=self.prepare()
   import installer_adapter as native
