@@ -41,7 +41,7 @@ class ReleaseBindingTests(unittest.TestCase):
   profile={"products":{"demo":(manifest,{},())}}
   fetch=lambda *_args:None
   expected={"state":"INSTALL_BOUND_PRIVATE"}
-  with patch("native.hex.adapter.release_binding.load_bundle_profile",return_value=profile) as load, \\
+  with patch("native.hex.adapter.release_binding.load_bundle_profile",return_value=profile) as load, \
        patch("native.hex.adapter.release_binding._install_bound_release",return_value=expected) as install:
    out=install_from_distribution_reader(
     lock,product_ref="product-demo",consumer_ref="consumer:hex",
@@ -67,7 +67,7 @@ class ReleaseBindingTests(unittest.TestCase):
    "lifecycle":"DISTRIBUTABLE","adopter_current":True,
    "effect_authority":False,"installed":False,
   }
-  with patch("native.hex.adapter.release_binding.load_bundle_profile") as load, \\
+  with patch("native.hex.adapter.release_binding.load_bundle_profile") as load, \
        patch("native.hex.adapter.release_binding._install_bound_release") as install:
    with self.assertRaisesRegex(BundleError,"^BUNDLE_RELEASE_HOST_BINDING_MISMATCH$"):
     install_from_distribution_reader(
