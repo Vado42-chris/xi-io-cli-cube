@@ -524,7 +524,7 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
                      and endpoint.path in ("", "/")
                      and not endpoint.username and not endpoint.password
                      and not endpoint.query and not endpoint.fragment
-                     and endpoint_port in (None, *range(1, 65536)),
+                     and (endpoint_port is None or 1 <= endpoint_port <= 65535),
                      "PRIVATE_CUSTODY_ENDPOINT_MISMATCH")
             if any(getattr(entry, "destination_scope", None) == "application"
                    for manifest, _, _ in profile["products"].values()
