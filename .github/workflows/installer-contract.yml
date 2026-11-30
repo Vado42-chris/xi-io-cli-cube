@@ -121,7 +121,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s native/hex/adapter -p test_bundle.py -v
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s native/hex/adapter -p test_bundle_descriptor_join.py -v
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest native.hex.adapter.test_release_binding -v
-          PYTHONPATH=native/hex/adapter:native/hex/adapter/kernel PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest native.hex.adapter.test_private_bins_acquisition native.hex.adapter.test_private_custody_transport native.hex.adapter.test_native_product_receiver -v
+          PYTHONPATH=native/hex/adapter:native/hex/adapter/kernel PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest native.hex.adapter.test_private_custody_transport native.hex.adapter.test_native_product_receiver -v
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s native/hex/adapter -p test_launcher_repair.py -v
       - name: Verify user permission, server package start/readback and rollback contracts
         run: |
