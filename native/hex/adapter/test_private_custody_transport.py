@@ -18,10 +18,14 @@ ARCHIVE = b"synthetic archive"
 PAYLOAD = b"exact immutable payload"
 REVIEW = {"product_ref":"sam-law","consumer_ref":receiver.CONSUMER_REF,
           "release_ref":"fixture:release","release_generation":"a"*40,
-          "approved_lock_sha256":"b"*64,"distribution_sha256":"c"*64}
+          "approved_lock_sha256":"b"*64,"distribution_sha256":"c"*64,
+          "transport_mode":"PRIVATE_BINS_CUSTODY","provider_hosts":[],
+          "private_transport":{"schema":"xiio.framework.private-bins-transport/v1",
+             "custody_authority":"BINS_LOCAL_FILE_CUSTODY","ward_admission_required":True,
+             "endpoint_origin":"http://127.0.0.1:9876"}}
 MANIFEST = json.dumps({"accepted_generation": REVIEW["release_generation"],
                        "archive_sha256": SHA(ARCHIVE)}).encode()
-URL = "https://fixture.example.org/payload"
+URL = "bins:resource:payload:sha256:" + SHA(PAYLOAD)
 PROFILE = {"lock_sha256":REVIEW["approved_lock_sha256"],"product_root_role":"sam",
            "release_generations":{"sam":REVIEW["release_generation"]},
            "products":{"sam":(SimpleNamespace(entries=[SimpleNamespace(
@@ -32,7 +36,7 @@ class FixturePort:
     def __init__(self):
         self.content = {"archive":ARCHIVE,"manifest":MANIFEST}
         self.authorized = {"archive","manifest"}
-        self.pins = {"release":dict(REVIEW)}
+        self.pins = {"release":receiver._private_release_identity(REVIEW)}
         for k,b in self.content.items():
             resource = "bins:resource:"+k
             self.pins[k] = {"resource_ref":resource,"version_ref":resource+":sha256:"+SHA(b),
@@ -142,7 +146,7 @@ class PrivateTransportTests(unittest.TestCase):
 
     def test_approved_apply_uses_installer_acquisition_before_existing_receiver(self):
         f=FixturePort()
-        review={**REVIEW,"review_digest":"e"*64,"provider_hosts":["fixture.example.org"],
+        review={**REVIEW,"review_digest":"e"*64,
                 "profile_id":"example","node":{"path":"/example/node"}}
         receipt={"state":"INSTALLED_BYTES_VERIFIED","profile_id":"example",
                  "lock_sha256":REVIEW["approved_lock_sha256"]}
