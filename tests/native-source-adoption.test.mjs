@@ -35,10 +35,10 @@ test('CLI payload manifest still verifies exact adopted bytes',()=>{
 test('kernel closure stays byte-identical to its pinned owner manifest',()=>{
  const adoption=json('native/hex/SOURCE-ADOPTION.json');
  assert.equal(adoption.kernel.repository,'Vado42-chris/xi-io_installer');
- assert.equal(adoption.kernel.ref,'7768544865e6429c10da32153b41a22d7dfabefe');
+ assert.equal(adoption.kernel.ref,'85f606daa804c2d6d47014b6446f52eac7d8bf11');
  assert.equal(adoption.kernel.acceptance_state,'ACCEPTED_MAIN');
- assert.equal(adoption.kernel.owner_pr,51);
- assert.deepEqual(adoption.kernel.accepted_generation_history.map(x=>x.owner_pr),[18,21,30,31,32,34,35,36,37,38,39,40,42,43,51]);
+ assert.equal(adoption.kernel.owner_pr,55);
+ assert.deepEqual(adoption.kernel.accepted_generation_history.map(x=>x.owner_pr),[18,21,30,31,32,34,35,36,37,38,39,40,42,43,51,55]);
  assert.equal(adoption.kernel.accepted_generation_history.at(-1).merge_ref,adoption.kernel.ref);
  assert.equal(adoption.kernel.accepted_generation_history.at(-1).status,'CURRENT_ACCEPTED_MAIN');
  assert.match(adoption.kernel.currentness_rule,/cannot downgrade currentness/);
@@ -46,6 +46,14 @@ test('kernel closure stays byte-identical to its pinned owner manifest',()=>{
  assert.match(adoption.kernel.acceptance_note,/consume-time export verification before runtime activation/);
  const directory=new URL('../native/hex/adapter/kernel/xiio_installer/',import.meta.url);
  const ownerBlobs=adoption.kernel.files_unchanged_git_blob;
+ const modulePins=json('native/hex/adapter/kernel/installer-owner-sources.json');
+ assert.equal(modulePins.owner_repository,adoption.kernel.repository);
+ assert.ok(modulePins.files['private_acquisition.py']);
+ for(const [name,pin] of Object.entries(modulePins.files)){
+  assert.equal(pin.installer_generation,adoption.kernel.ref,name);
+  assert.equal(pin.git_blob,ownerBlobs[name],name);
+  assert.equal(createHash('sha256').update(readFileSync(new URL(name,directory))).digest('hex'),pin.sha256,name);
+ }
  assert.ok(ownerBlobs && typeof ownerBlobs==='object' && !Array.isArray(ownerBlobs));
  assert.deepEqual(readdirSync(directory).filter(n=>n.endsWith('.py')).sort(),Object.keys(ownerBlobs).sort());
  for(const [name,blobSha]of Object.entries(ownerBlobs)){

@@ -8,11 +8,12 @@ def git_blob(path:Path)->str:
  data=path.read_bytes();return hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()
 
 def test_latest_installer_custody_and_currentness_are_pinned():
- assert ADOPTION["kernel"]["ref"]=="7768544865e6429c10da32153b41a22d7dfabefe"
- assert ADOPTION["kernel"]["owner_pr"]==51
+ assert ADOPTION["kernel"]["ref"]=="85f606daa804c2d6d47014b6446f52eac7d8bf11"
+ assert ADOPTION["kernel"]["owner_pr"]==55
  assert ADOPTION["kernel"]["acceptance_state"]=="ACCEPTED_MAIN"
  expected=ADOPTION["kernel"]["files_unchanged_git_blob"]
- for name in ["cli.py","dependency_binding.py","runtime_profile.py","runtime_binding.py","runtime_activation.py","running_generation.py","dependency_receipt_verification.py"]:
+ assert set(expected)=={p.name for p in KERNEL.glob("*.py")}
+ for name in expected:
   assert git_blob(KERNEL/name)==expected[name]
 
 def test_runtime_binding_consumes_persisted_verifier_and_activation_requires_component_generation():
