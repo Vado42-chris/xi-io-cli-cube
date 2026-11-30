@@ -108,6 +108,116 @@ class NativeProductReceiverTests(unittest.TestCase):
                     "provider_effect", "return_applied"):
             self.assertIs(review[key], False, key)
 
+    def test_framework_private_bins_distribution_accepts_empty_hosts(self):
+        private_transport = {
+            "schema": "xiio.framework.private-bins-transport/v1",
+            "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+            "ward_admission_required": True,
+            "endpoint_origin": "http://127.0.0.1:5187",
+        }
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=[],
+            private_transport=private_transport,
+        )
+        one, two, three = self.patches()
+        with one, two, three as profile_reader:
+            review = receiver.inspect_product_release(
+                release_lock=str(self.lock),
+                framework_binding_receipt=str(self.receipt),
+                framework_generation="c" * 40,
+                node=self.node,
+            )
+        self.assertEqual(review["transport_mode"], "PRIVATE_BINS_CUSTODY")
+        self.assertEqual(review["provider_hosts"], [])
+        self.assertEqual(review["private_transport"], private_transport)
+        profile_reader.assert_called_once_with(
+            self.lock, allowed_hosts=frozenset(), private_transport=private_transport
+        )
+
+    def test_private_mode_rejects_mixed_public_hosts_before_profile_parse(self):
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=["packages.example.org"],
+            private_transport={
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "https://bins.example.org",
+            },
+        )
+        one, two, three = self.patches()
+        with one, two, three:
+            with self.assertRaisesRegex(
+                receiver.ProductReceiverError,
+                "^PRODUCT_PRIVATE_PUBLIC_HOSTS_MIXED$",
+            ):
+                receiver.inspect_product_release(
+                    release_lock=str(self.lock),
+                    framework_binding_receipt=str(self.receipt),
+                    framework_generation="c" * 40,
+                    node=self.node,
+                )
+        three.assert_not_called()
+
+    def test_public_mode_still_rejects_empty_provider_hosts(self):
+        self.binding["provider_hosts"] = []
+        one, two, three = self.patches()
+        with one, two, three:
+            with self.assertRaisesRegex(
+                receiver.ProductReceiverError,
+                "^PRODUCT_RELEASE_PROVIDER_BINDING_INVALID$",
+            ):
+                receiver.inspect_product_release(
+                    release_lock=str(self.lock),
+                    framework_binding_receipt=str(self.receipt),
+                    framework_generation="c" * 40,
+                    node=self.node,
+                )
+        three.assert_not_called()
+
+    def test_private_mode_rejects_missing_or_malformed_transport_before_profile_parse(self):
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=[],
+        )
+        for private_transport in (
+            None,
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "CALLER_ASSERTED",
+                "ward_admission_required": True,
+                "endpoint_origin": "https://bins.example.org",
+            },
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": False,
+                "endpoint_origin": "https://bins.example.org",
+            },
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "http://public.example.org",
+            },
+        ):
+            with self.subTest(private_transport=private_transport):
+                self.binding["private_transport"] = private_transport
+                one, two, three = self.patches()
+                with one, two, three:
+                    with self.assertRaisesRegex(
+                        receiver.ProductReceiverError,
+                        "^PRODUCT_PRIVATE_TRANSPORT_UNVERIFIED$",
+                    ):
+                        receiver.inspect_product_release(
+                            release_lock=str(self.lock),
+                            framework_binding_receipt=str(self.receipt),
+                            framework_generation="c" * 40,
+                            node=self.node,
+                        )
+                three.assert_not_called()
+
     def test_suite_lock_refuses_before_framework_reader(self):
         value = json.loads(self.lock.read_text(encoding="utf-8"))
         value.pop("product_root_role")
