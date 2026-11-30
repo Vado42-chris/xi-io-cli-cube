@@ -14,7 +14,7 @@
     "ref": "547d8718b8208dddab882e440bb68709ada76493",
     "acceptance_state": "ACCEPTED_MAIN",
     "owner_pr": 59,
-    "acceptance_note": "Accepted Installer #59 private-artifact acquisition on current main. Cube's native receiver consumes the owner module through its managed kernel package, pinned to the exact upstream Git blob; no second acquisition implementation is maintained in Cube. All prior Installer kernel files remain byte-identical. Ward admission and BINS exact-version readback remain required at runtime.",
+    "acceptance_note": "Accepted Installer #51 complete kernel adoption: dependency exports reopened before BOUND compilation, with all intervening CLI verification, receipt digest and activation semantics conserved unchanged. Preserves unique dependency service identity and consume-time export verification before runtime activation. Current main also includes accepted Installer #59 private-artifact acquisition; Cube's native receiver consumes the exact owner Git blob through its managed kernel package, without maintaining a second acquisition implementation. Ward admission and BINS exact-version readback remain required at runtime.",
     "accepted_generation_history": [
       {
         "owner_pr": 18,
