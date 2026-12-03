@@ -67,7 +67,8 @@ class InstalledHotpatchConsumerTests(unittest.TestCase):
   apply_patch=patch.object(installer_adapter.server_profile,'apply_server_package',
                            return_value={'state':'READBACK_VERIFIED'})
   try:
-   for item in self.patches():entered.append(item.start())
+   for item in self.patches():
+    item.start();entered.append(item)
    apply_mock=apply_patch.start()
    result=installer_adapter.handle(self.request_payload(self.request,self.authority(decision)))
    self.assertEqual(result['authorization']['schema'],permission_profile.EFFECT_SCHEMA)
@@ -84,7 +85,8 @@ class InstalledHotpatchConsumerTests(unittest.TestCase):
   entered=[]
   apply_patch=patch.object(installer_adapter.server_profile,'apply_server_package')
   try:
-   for item in self.patches():entered.append(item.start())
+   for item in self.patches():
+    item.start();entered.append(item)
    apply_mock=apply_patch.start()
    with self.assertRaisesRegex(ValueError,'EFFECT_REQUEST_ID_MISMATCH'):
     installer_adapter.handle(self.request_payload(replay,self.authority(original)))

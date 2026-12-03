@@ -16,11 +16,14 @@ import stat
 import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import framework_release_export
 import framework_release_reader
 import release_binding
-from child_bundle import BundleError, MAX_ARTIFACT_BYTES, MAX_LOCK_BYTES, SCHEMA, SAFE_ID, load_bundle_profile, require_application_scope_kernel
+from child_bundle import (BundleError, MAX_ARTIFACT_BYTES, MAX_LOCK_BYTES, SCHEMA,
+    SAFE_ID, _bound_private_transport, load_bundle_profile,
+    require_application_scope_kernel)
 
 REVIEW_SCHEMA = "xiio.hex.native-product-release-review/v1"
 CONSUMER_REF = "consumer:hex-native-product-receiver"
@@ -138,11 +141,25 @@ def _current_binding(lock: Path, product_ref: str, *, framework_binding_receipt:
              "PRODUCT_RELEASE_LOCK_DIGEST_INVALID")
     _require(hashlib.sha256(lock.read_bytes()).hexdigest() == approved,
              "PRODUCT_RELEASE_LOCK_DIGEST_MISMATCH")
+    transport_mode = binding.get("transport_mode", "PUBLIC_HTTPS")
+    _require(transport_mode in ("PUBLIC_HTTPS", "PRIVATE_BINS_CUSTODY"),
+             "PRODUCT_RELEASE_TRANSPORT_MODE_INVALID")
     hosts = binding.get("provider_hosts")
-    _require(isinstance(hosts, list) and bool(hosts)
-             and all(isinstance(host, str) and bool(host) for host in hosts)
-             and len(hosts) == len(set(hosts)),
-             "PRODUCT_RELEASE_PROVIDER_BINDING_INVALID")
+    private_transport = None
+    if transport_mode == "PRIVATE_BINS_CUSTODY":
+        _require(hosts == [], "PRODUCT_PRIVATE_PUBLIC_HOSTS_MIXED")
+        try:
+            private_transport = _bound_private_transport(binding.get("private_transport"))
+        except BundleError as exc:
+            raise ProductReceiverError("PRODUCT_PRIVATE_TRANSPORT_UNVERIFIED") from exc
+        allowed_hosts = frozenset()
+    else:
+        _require("private_transport" not in binding
+                 and isinstance(hosts, list) and bool(hosts)
+                 and all(isinstance(host, str) and bool(host) for host in hosts)
+                 and len(hosts) == len(set(hosts)),
+                 "PRODUCT_RELEASE_PROVIDER_BINDING_INVALID")
+        allowed_hosts = frozenset(hosts)
     _require(isinstance(binding.get("release_ref"), str)
              and bool(binding["release_ref"])
              and isinstance(binding.get("release_generation"), str)
@@ -151,7 +168,8 @@ def _current_binding(lock: Path, product_ref: str, *, framework_binding_receipt:
              and bool(binding["entrypoint_qualification_ref"]),
              "PRODUCT_RELEASE_CURRENTNESS_INCOMPLETE")
     try:
-        profile = load_bundle_profile(lock, allowed_hosts=frozenset(hosts))
+        profile = load_bundle_profile(lock, allowed_hosts=allowed_hosts,
+                                      private_transport=private_transport)
     except (BundleError, OSError, TypeError, ValueError) as exc:
         raise ProductReceiverError("PRODUCT_PROFILE_UNVERIFIED") from exc
     _require(profile.get("profile_mode") == "product",
@@ -164,6 +182,12 @@ def _current_binding(lock: Path, product_ref: str, *, framework_binding_receipt:
              "PRODUCT_ROOT_IDENTITY_MISMATCH")
     _require(profile["release_generations"].get(root) == binding["release_generation"],
              "PRODUCT_ROOT_GENERATION_MISMATCH")
+    # The review binds both the selected transport mode and its Framework
+    # configuration. A request cannot opt into private mode.
+    if transport_mode == "PRIVATE_BINS_CUSTODY":
+        binding = dict(binding)
+        binding["transport_mode"] = transport_mode
+        binding["private_transport"] = private_transport
     return binding, profile
 
 
@@ -272,6 +296,19 @@ def _registered_application_scope(private_custody, review):
     _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
              and info.st_mode & 0o022 == 0, "PRODUCT_APPLICATION_ROOT_INVALID")
     return root, info.st_dev, info.st_ino
+
+
+def _requires_application_scope(profile):
+    return any(getattr(entry, "destination_scope", None) == "application"
+               for manifest, _, _ in profile["products"].values()
+               for entry in manifest.entries)
+
+
+def _application_scope_binding_sha256(scope):
+    root, device, inode = scope
+    return hashlib.sha256(_canonical({
+        "application_root": str(root), "device": device, "inode": inode,
+    })).hexdigest()
 
 
 @contextmanager
@@ -399,7 +436,8 @@ def _private_prebuilt_payload_reader(*, review, profile, private_custody):
 
 
 def inspect_product_release(*, release_lock: object, framework_binding_receipt: object,
-                            framework_generation: object, node: object) -> dict:
+                            framework_generation: object, node: object,
+                            _installed_private_custody=None) -> dict:
     lock, product_ref = _declared_root_product(release_lock)
     node_identity = _node_identity(node)
     binding, profile = _current_binding(
@@ -435,6 +473,9 @@ def inspect_product_release(*, release_lock: object, framework_binding_receipt: 
         "consumer_ref": CONSUMER_REF,
         "release_ref": binding["release_ref"],
         "provider_hosts": binding["provider_hosts"],
+        "transport_mode": binding.get("transport_mode", "PUBLIC_HTTPS"),
+        **({"private_transport": binding["private_transport"]}
+           if binding.get("transport_mode") == "PRIVATE_BINS_CUSTODY" else {}),
         "release_generation": binding["release_generation"],
         "framework_generation": framework_generation,
         "approved_lock_sha256": binding["approved_lock_sha256"],
@@ -455,6 +496,13 @@ def inspect_product_release(*, release_lock: object, framework_binding_receipt: 
         "return_applied": False,
         "do_not_retry": False,
     }
+    if (review["transport_mode"] == "PRIVATE_BINS_CUSTODY"
+            and _requires_application_scope(profile)):
+        # An approval must pin the host-resolved destination identity, not
+        # merely the release. Do not expose the host path as a request field.
+        require_application_scope_kernel()
+        scope = _registered_application_scope(_installed_private_custody, review)
+        review["application_scope_binding_sha256"] = _application_scope_binding_sha256(scope)
     review["review_digest"] = hashlib.sha256(_canonical(review)).hexdigest()
     return review
 
@@ -471,6 +519,7 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
         framework_binding_receipt=framework_binding_receipt,
         framework_generation=framework_generation,
         node=node,
+        _installed_private_custody=_installed_private_custody,
     )
     _require(review["review_digest"] == review_digest,
              "PRODUCT_RELEASE_CHANGED_SINCE_REVIEW")
@@ -479,16 +528,37 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
         lock = Path(release_lock)
         transport = nullcontext(None)
         scope = None
-        if _installed_private_custody is not None:
-            profile = load_bundle_profile(lock, allowed_hosts=frozenset(review["provider_hosts"]))
-            if any(getattr(entry, "destination_scope", None) == "application"
-                   for manifest, _, _ in profile["products"].values()
-                   for entry in manifest.entries):
+        if review["transport_mode"] == "PRIVATE_BINS_CUSTODY":
+            _require(_installed_private_custody is not None,
+                     "PRIVATE_CUSTODY_INSTALLED_CAPABILITY_UNBOUND")
+            profile = load_bundle_profile(
+                lock, allowed_hosts=frozenset(),
+                private_transport=review["private_transport"],
+            )
+            base_url = getattr(_installed_private_custody, "base_url", None)
+            try:
+                endpoint = urlsplit(base_url)
+                endpoint_port = endpoint.port
+                endpoint_origin = f"{endpoint.scheme}://{endpoint.netloc}"
+            except (TypeError, ValueError) as exc:
+                raise ProductReceiverError("PRIVATE_CUSTODY_ENDPOINT_MISMATCH") from exc
+            _require(endpoint_origin == review["private_transport"]["endpoint_origin"]
+                     and endpoint.path in ("", "/")
+                     and not endpoint.username and not endpoint.password
+                     and not endpoint.query and not endpoint.fragment
+                     and (endpoint_port is None or 1 <= endpoint_port <= 65535),
+                     "PRIVATE_CUSTODY_ENDPOINT_MISMATCH")
+            if _requires_application_scope(profile):
                 require_application_scope_kernel()
                 scope = _registered_application_scope(_installed_private_custody, review)
+                _require(_application_scope_binding_sha256(scope)
+                         == review.get("application_scope_binding_sha256"),
+                         "PRODUCT_APPLICATION_ROOT_CHANGED_SINCE_REVIEW")
             transport = _private_prebuilt_payload_reader(
                 review=review, profile=profile, private_custody=_installed_private_custody,
             )
+        elif _installed_private_custody is not None:
+            raise ProductReceiverError("PRIVATE_CUSTODY_CAPABILITY_MODE_MISMATCH")
         elif (lock.parent / "payloads").exists() or (lock.parent / "payloads").is_symlink():
             profile = load_bundle_profile(lock, allowed_hosts=frozenset(review["provider_hosts"]))
             install_options["fetch"] = _offline_payload_reader(lock, profile)

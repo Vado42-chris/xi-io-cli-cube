@@ -13,11 +13,11 @@ import stat
 import tempfile
 
 if __package__:
-    from .child_bundle import BundleError, install_bundle, load_bundle_profile, _secure_ensure_state_root
+    from .child_bundle import BundleError, install_bundle, load_bundle_profile, _secure_ensure_state_root, _bound_private_transport
     from .framework_release_reader import build_framework_release_distribution_reader
     from .framework_release_export import resolve_framework_release_distribution_module
 else:
-    from child_bundle import BundleError, install_bundle, load_bundle_profile, _secure_ensure_state_root
+    from child_bundle import BundleError, install_bundle, load_bundle_profile, _secure_ensure_state_root, _bound_private_transport
     from framework_release_reader import build_framework_release_distribution_reader
     from framework_release_export import resolve_framework_release_distribution_module
 
@@ -38,7 +38,8 @@ def _required_text(value, code: str) -> str:
 def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
                                  expected_product_ref: str,
                                  env: dict[str, str] | None = None,
-                                 fetch=None):
+                                 fetch=None,
+                                 application_root: Path | None = None):
     _require(isinstance(release, dict) and release.get("schema") == RELEASE_SCHEMA,
              "BUNDLE_RELEASE_PROJECTION_REQUIRED")
     _require(release.get("lifecycle") == "DISTRIBUTABLE"
@@ -82,7 +83,7 @@ def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
         "approved_lock_sha256": approved,
         "entrypoint_qualification_ref": entrypoint_qualification_ref,
         "provider_hosts": list(release_hosts),
-    }, env=env, fetch=fetch)
+    }, env=env, fetch=fetch, application_root=application_root)
 
 
 def _read_release_receipt(state_fd: int, name: str) -> dict | None:
@@ -208,8 +209,11 @@ def _persist_release_receipt(state_fd: int, state_root: Path, name: str, receipt
 
 def _install_bound_release(lock: Path, *, binding: dict, env=None, fetch=None, application_root=None):
     product_ref=binding["product_ref"];consumer_ref=binding["consumer_ref"]
-    approved=binding["approved_lock_sha256"];allowed=frozenset(binding["provider_hosts"])
-    profile=load_bundle_profile(Path(lock),allowed_hosts=allowed)
+    approved=binding["approved_lock_sha256"]
+    private_transport = binding.get("private_transport")
+    allowed = frozenset(binding["provider_hosts"])
+    profile=load_bundle_profile(Path(lock),allowed_hosts=allowed,
+                                private_transport=private_transport)
     receipt={"schema":"xiio.installer.release-distribution-install-receipt/v1","product_ref":product_ref,"consumer_ref":consumer_ref,
         "release_ref":binding.get("release_ref"),"release_generation":binding.get("release_generation"),
         "entrypoint_qualification_ref":binding.get("entrypoint_qualification_ref"),"approved_lock_sha256":approved,
@@ -231,7 +235,8 @@ def _install_bound_release(lock: Path, *, binding: dict, env=None, fetch=None, a
                     _require(existing==receipt,"BUNDLE_RELEASE_INSTALL_RECEIPT_CONFLICT")
                 options = {} if application_root is None else {"application_root": application_root}
                 installed=install_bundle(Path(lock),approved_lock_sha256=approved,env=env,
-                                         allowed_hosts=allowed,fetch=fetch,**options)
+                                         allowed_hosts=allowed,fetch=fetch,
+                                         private_transport=private_transport,**options)
                 _require(installed.get("profile_id")==receipt["bundle_profile_id"]
                          and installed.get("state")==receipt["bundle_state"]
                          and len(installed.get("roles") or [])==receipt["installed_role_count"],
@@ -280,15 +285,31 @@ def install_from_distribution_reader(lock: Path, *, product_ref: str, consumer_r
              "BUNDLE_RELEASE_LOCK_DIGEST_INVALID")
     observed = hashlib.sha256(Path(lock).read_bytes()).hexdigest()
     _require(observed == approved, "BUNDLE_RELEASE_LOCK_DIGEST_MISMATCH")
+    transport_mode = binding.get("transport_mode", "PUBLIC_HTTPS")
+    _require(transport_mode in ("PUBLIC_HTTPS", "PRIVATE_BINS_CUSTODY"),
+             "BUNDLE_RELEASE_TRANSPORT_MODE_INVALID")
     hosts = binding.get("provider_hosts")
-    _require(isinstance(hosts, (list, tuple)) and bool(hosts),
-             "BUNDLE_RELEASE_HOST_BINDING_MISMATCH")
-    allowed = frozenset(hosts)
-    profile = load_bundle_profile(Path(lock), allowed_hosts=allowed)
+    private_transport = None
+    if transport_mode == "PRIVATE_BINS_CUSTODY":
+        _require(hosts == [], "BUNDLE_PRIVATE_PUBLIC_HOSTS_MIXED")
+        private_transport = _bound_private_transport(binding.get("private_transport"))
+        allowed = frozenset()
+        _require(callable(fetch), "BUNDLE_PRIVATE_FETCH_UNBOUND")
+    else:
+        _require("private_transport" not in binding
+                 and isinstance(hosts, (list, tuple)) and bool(hosts),
+                 "BUNDLE_RELEASE_HOST_BINDING_MISMATCH")
+        allowed = frozenset(hosts)
+    profile = load_bundle_profile(Path(lock), allowed_hosts=allowed,
+                                  private_transport=private_transport)
     product_ids = {manifest.product_id for manifest, _urls, _deps in profile["products"].values()}
     _require(product_ref in product_ids, "BUNDLE_RELEASE_PRODUCT_NOT_IN_LOCK")
     _required_text(binding.get("entrypoint_qualification_ref"), "BUNDLE_ENTRYPOINT_QUALIFICATION_REF_REQUIRED")
-    return _install_bound_release(Path(lock),binding=binding,env=env,fetch=fetch,
+    install_binding = dict(binding)
+    install_binding["provider_hosts"] = list(allowed)
+    if private_transport is not None:
+        install_binding["private_transport"] = private_transport
+    return _install_bound_release(Path(lock),binding=install_binding,env=env,fetch=fetch,
                                   application_root=application_root)
 
 

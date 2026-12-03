@@ -1,4 +1,5 @@
 import hashlib
+from contextlib import contextmanager, nullcontext
 import json
 import shutil
 import subprocess
@@ -42,9 +43,9 @@ class NativeProductReceiverTests(unittest.TestCase):
         self.lock_sha = hashlib.sha256(self.lock.read_bytes()).hexdigest()
         self.node = {"path": "/usr/bin/node", "sha256": "a" * 64, "version": "v24.22.1"}
         sdk = SimpleNamespace(product_id="xi-io-sdk", display_name="XI-IO SDK",
-                              version="1.0.0", channel="stable")
+                              version="1.0.0", channel="stable", entries=[])
         sam = SimpleNamespace(product_id="xi-io-sam-law", display_name="SAM_LAW",
-                              version="1.0.0", channel="stable")
+                              version="1.0.0", channel="stable", entries=[])
         self.profile = {
             "profile_id": "sam-product", "fixture": False, "profile_mode": "product",
             "product_root_role": "sam", "lock_sha256": self.lock_sha,
@@ -107,6 +108,116 @@ class NativeProductReceiverTests(unittest.TestCase):
                     "ward_effect_authorized", "effect_authority",
                     "provider_effect", "return_applied"):
             self.assertIs(review[key], False, key)
+
+    def test_framework_private_bins_distribution_accepts_empty_hosts(self):
+        private_transport = {
+            "schema": "xiio.framework.private-bins-transport/v1",
+            "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+            "ward_admission_required": True,
+            "endpoint_origin": "http://127.0.0.1:5187",
+        }
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=[],
+            private_transport=private_transport,
+        )
+        one, two, three = self.patches()
+        with one, two, three as profile_reader:
+            review = receiver.inspect_product_release(
+                release_lock=str(self.lock),
+                framework_binding_receipt=str(self.receipt),
+                framework_generation="c" * 40,
+                node=self.node,
+            )
+        self.assertEqual(review["transport_mode"], "PRIVATE_BINS_CUSTODY")
+        self.assertEqual(review["provider_hosts"], [])
+        self.assertEqual(review["private_transport"], private_transport)
+        profile_reader.assert_called_once_with(
+            self.lock, allowed_hosts=frozenset(), private_transport=private_transport
+        )
+
+    def test_private_mode_rejects_mixed_public_hosts_before_profile_parse(self):
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=["packages.example.org"],
+            private_transport={
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "https://bins.example.org",
+            },
+        )
+        one, two, three = self.patches()
+        with one, two, three as profile_reader:
+            with self.assertRaisesRegex(
+                receiver.ProductReceiverError,
+                "^PRODUCT_PRIVATE_PUBLIC_HOSTS_MIXED$",
+            ):
+                receiver.inspect_product_release(
+                    release_lock=str(self.lock),
+                    framework_binding_receipt=str(self.receipt),
+                    framework_generation="c" * 40,
+                    node=self.node,
+                )
+        profile_reader.assert_not_called()
+
+    def test_public_mode_still_rejects_empty_provider_hosts(self):
+        self.binding["provider_hosts"] = []
+        one, two, three = self.patches()
+        with one, two, three as profile_reader:
+            with self.assertRaisesRegex(
+                receiver.ProductReceiverError,
+                "^PRODUCT_RELEASE_PROVIDER_BINDING_INVALID$",
+            ):
+                receiver.inspect_product_release(
+                    release_lock=str(self.lock),
+                    framework_binding_receipt=str(self.receipt),
+                    framework_generation="c" * 40,
+                    node=self.node,
+                )
+        profile_reader.assert_not_called()
+
+    def test_private_mode_rejects_missing_or_malformed_transport_before_profile_parse(self):
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY",
+            provider_hosts=[],
+        )
+        for private_transport in (
+            None,
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "CALLER_ASSERTED",
+                "ward_admission_required": True,
+                "endpoint_origin": "https://bins.example.org",
+            },
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": False,
+                "endpoint_origin": "https://bins.example.org",
+            },
+            {
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "http://public.example.org",
+            },
+        ):
+            with self.subTest(private_transport=private_transport):
+                self.binding["private_transport"] = private_transport
+                one, two, three = self.patches()
+                with one, two, three as profile_reader:
+                    with self.assertRaisesRegex(
+                        receiver.ProductReceiverError,
+                        "^PRODUCT_PRIVATE_TRANSPORT_UNVERIFIED$",
+                    ):
+                        receiver.inspect_product_release(
+                            release_lock=str(self.lock),
+                            framework_binding_receipt=str(self.receipt),
+                            framework_generation="c" * 40,
+                            node=self.node,
+                        )
+                profile_reader.assert_not_called()
 
     def test_suite_lock_refuses_before_framework_reader(self):
         value = json.loads(self.lock.read_text(encoding="utf-8"))
@@ -220,6 +331,137 @@ class NativeProductReceiverTests(unittest.TestCase):
         effect.assert_not_called()
 
 
+    def application_scope_fixture(self):
+        self.binding.update(
+            transport_mode="PRIVATE_BINS_CUSTODY", provider_hosts=[],
+            private_transport={
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "http://127.0.0.1:5187",
+            },
+        )
+        self.profile["products"]["sam"][0].entries = [
+            SimpleNamespace(destination_scope="application")]
+        root = self.root / "registered-app"
+        root.mkdir(mode=0o700)
+        chosen = [root]
+        port = SimpleNamespace(
+            base_url="http://127.0.0.1:5187",
+            resolve_registered_application_root=lambda **release: {
+                "release": release, "application_root": str(chosen[0]),
+            },
+        )
+        args = dict(release_lock=str(self.lock), framework_binding_receipt=str(self.receipt),
+                    framework_generation="c" * 40, node=self.node)
+        receipt = {"state": "INSTALLED_BYTES_VERIFIED", "profile_id": "sam-product",
+                   "lock_sha256": self.lock_sha}
+        return chosen, port, args, receipt
+
+    def test_application_review_requires_installed_root_authority(self):
+        _, _, args, _ = self.application_scope_fixture()
+        one, two, three = self.patches()
+        with one, two, three, patch.object(receiver, "_private_prebuilt_payload_reader") as acquire:
+            with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                        "^PRODUCT_APPLICATION_ROOT_AUTHORITY_UNBOUND$"):
+                receiver.inspect_product_release(**args)
+        acquire.assert_not_called()
+
+    def test_application_review_pins_root_and_rejects_changed_path(self):
+        chosen, port, args, _ = self.application_scope_fixture()
+        one, two, three = self.patches()
+        with one, two, three:
+            review = receiver.inspect_product_release(**args, _installed_private_custody=port)
+            self.assertRegex(review["application_scope_binding_sha256"], r"^[0-9a-f]{64}$")
+            self.assertNotIn("application_root", review)
+            self.assertEqual(review, receiver.inspect_product_release(**args, _installed_private_custody=port))
+            other = self.root / "other-app"
+            other.mkdir(mode=0o700)
+            chosen[0] = other
+            with patch.object(receiver, "_private_prebuilt_payload_reader") as acquire, \
+                 patch.object(receiver.release_binding, "install_from_installed_framework_release") as effect:
+                with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                            "^PRODUCT_RELEASE_CHANGED_SINCE_REVIEW$"):
+                    receiver.apply_product_release(**args, approved=True,
+                        review_digest=review["review_digest"], _installed_private_custody=port)
+            acquire.assert_not_called()
+            effect.assert_not_called()
+
+    def test_application_review_rejects_same_path_replaced_inode(self):
+        chosen, port, args, _ = self.application_scope_fixture()
+        one, two, three = self.patches()
+        with one, two, three:
+            review = receiver.inspect_product_release(**args, _installed_private_custody=port)
+            chosen[0].rename(self.root / "retired-app")
+            chosen[0].mkdir(mode=0o700)
+            with patch.object(receiver, "_private_prebuilt_payload_reader") as acquire, \
+                 patch.object(receiver.release_binding, "install_from_installed_framework_release") as effect:
+                with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                            "^PRODUCT_RELEASE_CHANGED_SINCE_REVIEW$"):
+                    receiver.apply_product_release(**args, approved=True,
+                        review_digest=review["review_digest"], _installed_private_custody=port)
+            acquire.assert_not_called()
+            effect.assert_not_called()
+
+    def test_application_review_rechecks_root_before_acquisition(self):
+        chosen, port, args, _ = self.application_scope_fixture()
+        one, two, three = self.patches()
+        with one, two, three:
+            review = receiver.inspect_product_release(**args, _installed_private_custody=port)
+            first = chosen[0]
+            other = self.root / "other-app"
+            other.mkdir(mode=0o700)
+            calls = iter((first, other))
+            port.resolve_registered_application_root = lambda **release: {
+                "release": release, "application_root": str(next(calls)),
+            }
+            with patch.object(receiver, "_private_prebuilt_payload_reader") as acquire, \
+                 patch.object(receiver.release_binding, "install_from_installed_framework_release") as effect:
+                with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                            "PRODUCT_INSTALL_OUTCOME_UNVERIFIED") as error:
+                    receiver.apply_product_release(**args, approved=True,
+                        review_digest=review["review_digest"], _installed_private_custody=port)
+            self.assertEqual(str(error.exception.__cause__), "PRODUCT_APPLICATION_ROOT_CHANGED_SINCE_REVIEW")
+            acquire.assert_not_called()
+            effect.assert_not_called()
+
+    def test_application_review_rechecks_root_after_acquisition(self):
+        chosen, port, args, _ = self.application_scope_fixture()
+        @contextmanager
+        def acquire(**_kwargs):
+            chosen[0].rename(self.root / "retired-app")
+            chosen[0].mkdir(mode=0o700)
+            yield None
+        one, two, three = self.patches()
+        with one, two, three:
+            review = receiver.inspect_product_release(**args, _installed_private_custody=port)
+            with patch.object(receiver, "_private_prebuilt_payload_reader", side_effect=acquire), \
+                 patch.object(receiver.release_binding, "install_from_installed_framework_release") as effect:
+                with self.assertRaisesRegex(receiver.ProductReceiverError,
+                                            "PRODUCT_INSTALL_OUTCOME_UNVERIFIED") as error:
+                    receiver.apply_product_release(**args, approved=True,
+                        review_digest=review["review_digest"], _installed_private_custody=port)
+            self.assertEqual(str(error.exception.__cause__), "PRODUCT_APPLICATION_ROOT_CHANGED_AFTER_ACQUISITION")
+            effect.assert_not_called()
+
+    def test_application_review_forwards_unchanged_root_without_granting_runtime_authority(self):
+        chosen, port, args, receipt = self.application_scope_fixture()
+        one, two, three = self.patches()
+        with one, two, three:
+            review = receiver.inspect_product_release(**args, _installed_private_custody=port)
+            with patch.object(receiver, "_private_prebuilt_payload_reader", return_value=nullcontext(None)), \
+                 patch.object(receiver.release_binding, "install_from_installed_framework_release",
+                              return_value=receipt) as effect:
+                result = receiver.apply_product_release(**args, approved=True,
+                    review_digest=review["review_digest"], _installed_private_custody=port)
+        self.assertEqual(effect.call_args.kwargs["application_root"], chosen[0])
+        self.assertEqual(result["application_scope_binding_sha256"], review["application_scope_binding_sha256"])
+        self.assertTrue(result["installed_bytes_verified"])
+        self.assertFalse(result["runtime_generation_verified"])
+        self.assertFalse(result["effect_authority"])
+        self.assertFalse(result["return_applied"])
+
+
 class InstallerAdapterProductDispatchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -262,6 +504,83 @@ class InstallerAdapterProductDispatchTests(unittest.TestCase):
             self.assertFalse(result.stderr)
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_isolated_executable_requires_registered_private_destination(self):
+        # Reuse the existing disposable release/profile and verified export fixtures.
+        # This exercises the executable, not handle(..., _installed_private_custody=...).
+        from native.hex.adapter.test_framework_release_export import FrameworkReleaseExportTests
+        from native.hex.adapter.test_release_binding import ReleaseBindingTests
+
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "native package qualification requires Node")
+        factory = ReleaseBindingTests()
+        self.addCleanup(factory.doCleanups)
+        lock, release, _, application_root, payload, env, _, _ = factory.application_fixture()
+        temp, receipt, module, generation, receipt_data = FrameworkReleaseExportTests().fixture()
+        self.addCleanup(temp.cleanup)
+
+        def sha(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        manifest_path = lock.parent / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.update(fixture=False, channel="rc")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        profile = json.loads(lock.read_text())
+        profile["fixture"] = False
+        profile["products"][0]["manifest_sha256"] = sha(manifest_path)
+        lock.write_text(json.dumps(profile), encoding="utf-8")
+        distribution = dict(
+            schema="xiio.release-distribution-lock/v1",
+            product_ref="product-demo",
+            consumer_ref=receiver.CONSUMER_REF,
+            release_ref=release["release_ref"],
+            release_generation=release["release_generation"],
+            approved_lock_sha256=sha(lock),
+            provider_hosts=["releases.example.test"],
+            entrypoint_qualification_ref=release["entrypoint_qualification_ref"],
+            lifecycle="DISTRIBUTABLE",
+            adopter_current=True,
+            effect_authority=False,
+            installed=False,
+        )
+        request = dict(action="product_inspect", release_lock=str(lock),
+                       framework_binding_receipt=str(receipt), framework_generation=generation,
+                       node=str(Path(node).resolve()))
+
+        def inspect(binding):
+            module.write_text("export async function readReleaseDistribution() { return "
+                              + json.dumps(binding) + "; }\n", encoding="utf-8")
+            receipt_data["runtime_exports"]["release_distribution_module"]["sha256"] = sha(module)
+            receipt.write_text(json.dumps(receipt_data), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(HERE / "installer_adapter.py")],
+                input=json.dumps(request), text=True, capture_output=True, cwd=HERE,
+                env={**env, "LANG": "C.UTF-8"}, timeout=15, check=True,
+            )
+            self.assertFalse(result.stderr)
+            return json.loads(result.stdout)
+
+        public = inspect(distribution)
+        self.assertTrue(public["ok"])
+        self.assertEqual(public["result"]["phase"], "PRODUCT_REVIEW_REQUIRED")
+
+        digest = hashlib.sha256(payload).hexdigest()
+        profile["products"][0]["payload_urls"]["demo.bin"] = "bins:resource:payload:sha256:" + digest
+        lock.write_text(json.dumps(profile), encoding="utf-8")
+        distribution.update(
+            approved_lock_sha256=sha(lock), provider_hosts=[], transport_mode="PRIVATE_BINS_CUSTODY",
+            private_transport={
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "http://127.0.0.1:5187",
+            },
+        )
+        self.assertEqual(inspect(distribution), {
+            "ok": False, "error": "PRODUCT_APPLICATION_ROOT_AUTHORITY_UNBOUND",
+        })
+        self.assertEqual(list(application_root.iterdir()), [])
+
     def test_wrapper_dispatches_only_exact_product_fields(self):
         expected = {"phase": "PRODUCT_REVIEW_REQUIRED"}
         with patch.object(self.adapter, "node_identity",
@@ -280,6 +599,25 @@ class InstallerAdapterProductDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(self.adapter.Refused,
                                     "^PRODUCT_RECEIVER_FIELDS_INVALID$"):
             self.adapter.handle(invalid)
+
+    def test_wrapper_passes_only_host_private_capability_to_review_and_apply(self):
+        port = object()
+        identity = {"path": "/usr/bin/node", "sha256": "a" * 64, "version": "v24.22.1"}
+        with patch.object(self.adapter, "node_identity", return_value=identity), \
+             patch.object(self.adapter.native_product_receiver, "inspect_product_release") as inspect, \
+             patch.object(self.adapter.native_product_receiver, "apply_product_release") as apply:
+            self.adapter.handle(self.request(), _installed_private_custody=port)
+            self.assertIs(inspect.call_args.kwargs["_installed_private_custody"], port)
+            self.adapter.handle(self.request("product_apply"), _installed_private_custody=port)
+            self.assertIs(apply.call_args.kwargs["_installed_private_custody"], port)
+            for action in ("product_inspect", "product_apply"):
+                for field in ("application_root", "_installed_private_custody"):
+                    request = self.request(action)
+                    request[field] = "/caller-selected"
+                    with self.assertRaisesRegex(self.adapter.Refused, "^PRODUCT_RECEIVER_FIELDS_INVALID$"):
+                        self.adapter.handle(request, _installed_private_custody=port)
+            inspect.assert_called_once()
+            apply.assert_called_once()
 
     def test_apply_requires_exact_review_and_explicit_approval(self):
         request = self.request("product_apply")

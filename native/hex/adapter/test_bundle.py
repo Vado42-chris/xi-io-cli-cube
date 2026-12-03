@@ -399,31 +399,32 @@ class BundleTests(unittest.TestCase):
         row["payload_urls"][source] = locator
         lock, digest = f.product_lock(fixture=False, product_root_role="sam-law")
         reads = []
+        private_transport = {
+            "schema": "xiio.framework.private-bins-transport/v1",
+            "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+            "ward_admission_required": True,
+            "endpoint_origin": "http://127.0.0.1:5187",
+        }
 
-        class PrivatePort:
-            def qualify(self, expected):
-                if expected != digest:
-                    raise AssertionError("wrong lock")
+        def fetch(url, output, size):
+            if (url, size) != (locator, len(content)):
+                raise AssertionError("wrong payload")
+            reads.append(url)
+            with output.open("xb") as out:
+                out.write(content)
 
-            def fetch(self, url, output, size, *, approved_lock_sha256):
-                self.qualify(approved_lock_sha256)
-                if (url, size) != (locator, len(content)):
-                    raise AssertionError("wrong payload")
-                reads.append(url)
-                with output.open("xb") as out:
-                    out.write(content)
-
-        port = PrivatePort()
-        # Donor 6363914 exposed a post-acquisition recheck that accidentally
-        # discarded private transport context. Check both profile reads use
-        # the exact same authority-bound private port, not public hosts.
+        # The trusted Framework transport is preserved through both profile
+        # reads; the fetch callback is the existing Installer #59 acquisition
+        # adapter, not a second private acquisition engine.
         with patch("child_bundle.load_bundle_profile", wraps=_load_bundle_profile) as profile_reads:
-            result = _install_bundle(lock, approved_lock_sha256=digest, env=f.env,
-                                     private_bins=port)
+            result = _install_bundle(
+                lock, approved_lock_sha256=digest, env=f.env, fetch=fetch,
+                private_transport=private_transport,
+            )
         self.assertGreaterEqual(profile_reads.call_count, 2)
         for call in profile_reads.call_args_list:
-            self.assertIs(call.kwargs.get("private_bins"), port)
-            self.assertIn(call.kwargs.get("allowed_hosts"), (None, frozenset()))
+            self.assertEqual(call.kwargs.get("private_transport"), private_transport)
+            self.assertEqual(call.kwargs.get("allowed_hosts"), frozenset())
         self.assertEqual(result["receipt_count"], 1)
         self.assertEqual(reads, [locator])
         for item in manifest["payload"]:

@@ -25,7 +25,9 @@ def snapshot(root):
 class LauncherRepairPrecommandRegression(unittest.TestCase):
     def test_shared_qualifier_precedes_node_command_and_repair(self):
         source=(HERE/'installer_adapter.py').read_text()
-        body=source[source.index('def handle_repair('):source.index('def handle(req):')]
+        start=source.index('def handle_repair(')
+        end=source.index('def handle(req',start)
+        body=source[start:end]
         qualification=body.index('qualification = qualify_precommand_targets(')
         verify=body.index('verify_node(p)')
         journal=body.index("journal.start('Repair only exact reviewed existing CLI launcher'")

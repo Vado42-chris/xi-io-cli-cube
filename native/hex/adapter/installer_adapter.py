@@ -104,12 +104,12 @@ def _handle_product_request(req, *, _installed_private_custody=None):
         "framework_generation": generation,
         "node": observed_node,
     }
-    if action == "product_inspect":
-        return native_product_receiver.inspect_product_release(**common)
     # This process-local capability is never derived from request fields.
     options = {} if _installed_private_custody is None else {
         "_installed_private_custody": _installed_private_custody,
     }
+    if action == "product_inspect":
+        return native_product_receiver.inspect_product_release(**common, **options)
     return native_product_receiver.apply_product_release(
         **common, review_digest=review_digest, approved=True, **options,
     )

@@ -17,7 +17,8 @@ import service_profile
 class ServiceProfileTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-  self.root=Path(self.tmp.name)/'source';(self.root/'config').mkdir(parents=True)
+  self.root=Path(self.tmp.name)/'source';self.root.mkdir(mode=0o700)
+  (self.root/'config').mkdir(mode=0o700)
   self.catalog_path=self.root/'config/service-catalog.json'
   self.catalog={
    'schema':service_profile.CATALOG_SCHEMA,
@@ -41,6 +42,7 @@ class ServiceProfileTests(unittest.TestCase):
 
  def write_catalog(self):
   self.catalog_path.write_text(json.dumps(self.catalog,indent=2)+'\n')
+  self.catalog_path.chmod(0o600)
 
  def fake_run(self,args):
   if args[:3]==['systemctl','--user','show']:
@@ -185,7 +187,7 @@ class ServiceProfileTests(unittest.TestCase):
    service_profile.load_catalog(self.root)
 
  def test_symlinked_catalog_directory_refuses(self):
-  linked=Path(self.tmp.name)/'linked-source';linked.mkdir()
+  linked=Path(self.tmp.name)/'linked-source';linked.mkdir(mode=0o700)
   (linked/'config').symlink_to(self.root/'config',target_is_directory=True)
   with self.assertRaisesRegex(ValueError,'SERVICE_CATALOG_CONFIG_UNTRUSTED'):
    service_profile.load_catalog(linked)
