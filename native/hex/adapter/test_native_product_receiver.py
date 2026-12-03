@@ -504,6 +504,83 @@ class InstallerAdapterProductDispatchTests(unittest.TestCase):
             self.assertFalse(result.stderr)
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_isolated_executable_requires_registered_private_destination(self):
+        # Reuse the existing disposable release/profile and verified export fixtures.
+        # This exercises the executable, not handle(..., _installed_private_custody=...).
+        from native.hex.adapter.test_framework_release_export import FrameworkReleaseExportTests
+        from native.hex.adapter.test_release_binding import ReleaseBindingTests
+
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "native package qualification requires Node")
+        factory = ReleaseBindingTests()
+        self.addCleanup(factory.doCleanups)
+        lock, release, _, application_root, payload, env, _, _ = factory.application_fixture()
+        temp, receipt, module, generation, receipt_data = FrameworkReleaseExportTests().fixture()
+        self.addCleanup(temp.cleanup)
+
+        def sha(path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        manifest_path = lock.parent / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.update(fixture=False, channel="rc")
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        profile = json.loads(lock.read_text())
+        profile["fixture"] = False
+        profile["products"][0]["manifest_sha256"] = sha(manifest_path)
+        lock.write_text(json.dumps(profile), encoding="utf-8")
+        distribution = dict(
+            schema="xiio.release-distribution-lock/v1",
+            product_ref="product-demo",
+            consumer_ref=receiver.CONSUMER_REF,
+            release_ref=release["release_ref"],
+            release_generation=release["release_generation"],
+            approved_lock_sha256=sha(lock),
+            provider_hosts=["releases.example.test"],
+            entrypoint_qualification_ref=release["entrypoint_qualification_ref"],
+            lifecycle="DISTRIBUTABLE",
+            adopter_current=True,
+            effect_authority=False,
+            installed=False,
+        )
+        request = dict(action="product_inspect", release_lock=str(lock),
+                       framework_binding_receipt=str(receipt), framework_generation=generation,
+                       node=str(Path(node).resolve()))
+
+        def inspect(binding):
+            module.write_text("export async function readReleaseDistribution() { return "
+                              + json.dumps(binding) + "; }\n", encoding="utf-8")
+            receipt_data["runtime_exports"]["release_distribution_module"]["sha256"] = sha(module)
+            receipt.write_text(json.dumps(receipt_data), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", str(HERE / "installer_adapter.py")],
+                input=json.dumps(request), text=True, capture_output=True, cwd=HERE,
+                env={**env, "LANG": "C.UTF-8"}, timeout=15, check=True,
+            )
+            self.assertFalse(result.stderr)
+            return json.loads(result.stdout)
+
+        public = inspect(distribution)
+        self.assertTrue(public["ok"])
+        self.assertEqual(public["result"]["phase"], "PRODUCT_REVIEW_REQUIRED")
+
+        digest = hashlib.sha256(payload).hexdigest()
+        profile["products"][0]["payload_urls"]["demo.bin"] = "bins:resource:payload:sha256:" + digest
+        lock.write_text(json.dumps(profile), encoding="utf-8")
+        distribution.update(
+            approved_lock_sha256=sha(lock), provider_hosts=[], transport_mode="PRIVATE_BINS_CUSTODY",
+            private_transport={
+                "schema": "xiio.framework.private-bins-transport/v1",
+                "custody_authority": "BINS_LOCAL_FILE_CUSTODY",
+                "ward_admission_required": True,
+                "endpoint_origin": "http://127.0.0.1:5187",
+            },
+        )
+        self.assertEqual(inspect(distribution), {
+            "ok": False, "error": "PRODUCT_APPLICATION_ROOT_AUTHORITY_UNBOUND",
+        })
+        self.assertEqual(list(application_root.iterdir()), [])
+
     def test_wrapper_dispatches_only_exact_product_fields(self):
         expected = {"phase": "PRODUCT_REVIEW_REQUIRED"}
         with patch.object(self.adapter, "node_identity",
