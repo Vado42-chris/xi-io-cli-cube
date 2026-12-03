@@ -298,6 +298,19 @@ def _registered_application_scope(private_custody, review):
     return root, info.st_dev, info.st_ino
 
 
+def _requires_application_scope(profile):
+    return any(getattr(entry, "destination_scope", None) == "application"
+               for manifest, _, _ in profile["products"].values()
+               for entry in manifest.entries)
+
+
+def _application_scope_binding_sha256(scope):
+    root, device, inode = scope
+    return hashlib.sha256(_canonical({
+        "application_root": str(root), "device": device, "inode": inode,
+    })).hexdigest()
+
+
 @contextmanager
 def _private_prebuilt_payload_reader(*, review, profile, private_custody):
     """Host-only transport; never selected by a request or by a bundle URL.
@@ -423,7 +436,8 @@ def _private_prebuilt_payload_reader(*, review, profile, private_custody):
 
 
 def inspect_product_release(*, release_lock: object, framework_binding_receipt: object,
-                            framework_generation: object, node: object) -> dict:
+                            framework_generation: object, node: object,
+                            _installed_private_custody=None) -> dict:
     lock, product_ref = _declared_root_product(release_lock)
     node_identity = _node_identity(node)
     binding, profile = _current_binding(
@@ -482,6 +496,13 @@ def inspect_product_release(*, release_lock: object, framework_binding_receipt: 
         "return_applied": False,
         "do_not_retry": False,
     }
+    if (review["transport_mode"] == "PRIVATE_BINS_CUSTODY"
+            and _requires_application_scope(profile)):
+        # An approval must pin the host-resolved destination identity, not
+        # merely the release. Do not expose the host path as a request field.
+        require_application_scope_kernel()
+        scope = _registered_application_scope(_installed_private_custody, review)
+        review["application_scope_binding_sha256"] = _application_scope_binding_sha256(scope)
     review["review_digest"] = hashlib.sha256(_canonical(review)).hexdigest()
     return review
 
@@ -498,6 +519,7 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
         framework_binding_receipt=framework_binding_receipt,
         framework_generation=framework_generation,
         node=node,
+        _installed_private_custody=_installed_private_custody,
     )
     _require(review["review_digest"] == review_digest,
              "PRODUCT_RELEASE_CHANGED_SINCE_REVIEW")
@@ -526,11 +548,12 @@ def apply_product_release(*, release_lock: object, framework_binding_receipt: ob
                      and not endpoint.query and not endpoint.fragment
                      and (endpoint_port is None or 1 <= endpoint_port <= 65535),
                      "PRIVATE_CUSTODY_ENDPOINT_MISMATCH")
-            if any(getattr(entry, "destination_scope", None) == "application"
-                   for manifest, _, _ in profile["products"].values()
-                   for entry in manifest.entries):
+            if _requires_application_scope(profile):
                 require_application_scope_kernel()
                 scope = _registered_application_scope(_installed_private_custody, review)
+                _require(_application_scope_binding_sha256(scope)
+                         == review.get("application_scope_binding_sha256"),
+                         "PRODUCT_APPLICATION_ROOT_CHANGED_SINCE_REVIEW")
             transport = _private_prebuilt_payload_reader(
                 review=review, profile=profile, private_custody=_installed_private_custody,
             )

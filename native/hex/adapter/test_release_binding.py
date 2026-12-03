@@ -18,6 +18,96 @@ class ReleaseBindingTests(unittest.TestCase):
   release={"schema":"xiio.framework.distributable-release-projection/v1","release_ref":"release:1","product_ref":"product-demo","release_generation":"g1","approved_lock_sha256":sha,"provider_hosts":["releases.example.test"],"entrypoint_qualification_ref":"entrypoint:proof:g1","lifecycle":"DISTRIBUTABLE","effect_authority":False}
   adopter={"schema":"xiio.framework.release-adopter-lock/v1","adopter_lock_ref":"adopter:hex:1","consumer_ref":"consumer:hex","product_ref":"product-demo","release_ref":"release:1","release_generation":"g1","approved_lock_sha256":sha,"provider_hosts":["releases.example.test"],"entrypoint_qualification_ref":"entrypoint:proof:g1","state":"ADOPTED_CURRENT","effect_authority":False}
   return td,lock,release,adopter
+ def application_fixture(self):
+  td,lock,r,a=self.fixture();self.addCleanup(td.cleanup)
+  root=lock.parent;app=root/"application";app.mkdir(mode=0o700)
+  payload=b"release-binding application canary\n"
+  manifest_path=root/"manifest.json";manifest=json.loads(manifest_path.read_text())
+  manifest["payload"][0].update(sha256=hashlib.sha256(payload).hexdigest(),size=len(payload),
+    destination_scope="application",destination="assets/demo.bin")
+  manifest_path.write_text(json.dumps(manifest))
+  profile=json.loads(lock.read_text());profile.update(profile_mode="product",product_root_role="demo")
+  generation="a"*40
+  profile["products"][0].update(manifest_sha256=hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+    release_generation=generation)
+  lock.write_text(json.dumps(profile,separators=(',',':')))
+  for binding in (r,a):
+   binding.update(approved_lock_sha256=hashlib.sha256(lock.read_bytes()).hexdigest(),release_generation=generation)
+  env={key:str(root/name) for key,name in (("HOME","home"),("XDG_STATE_HOME","state"),
+    ("XDG_DATA_HOME","data"),("XDG_CONFIG_HOME","config"),("XDG_CACHE_HOME","cache"))}
+  calls=[]
+  def fetch(url,dest,size):
+   self.assertEqual(url,"https://releases.example.test/demo.bin");self.assertEqual(size,len(payload))
+   calls.append(url);dest.write_bytes(payload)
+  return lock,r,a,app,payload,env,calls,fetch
+
+ def test_application_binding_real_install_readback_and_rollback(self):
+  from xiio_installer.transaction import rollback,TransactionError
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  out=install_from_release_binding(lock,release=r,adopter=a,expected_product_ref="product-demo",
+    env=env,fetch=fetch,application_root=app)
+  self.assertEqual(out["state"],"INSTALLED_BYTES_VERIFIED")
+  self.assertTrue(out["application_root_bound"]);self.assertEqual(out["application_roles"],["demo"])
+  self.assertFalse(out["authority_granted"]);self.assertFalse(out["runtime_qualified"])
+  target=app/"assets/demo.bin";self.assertEqual(target.read_bytes(),payload)
+  self.assertEqual(target.stat().st_mode & 0o777,0o644);self.assertEqual(len(calls),1)
+  receipt=json.loads(Path(out["release_distribution_receipt"]).read_text())
+  self.assertEqual(receipt["release_generation"],r["release_generation"])
+  self.assertEqual(receipt["approved_lock_sha256"],r["approved_lock_sha256"])
+  txs=list((Path(env["XDG_STATE_HOME"])/"xi-io/installer/bundles/demo").glob("*.receipt.json"))
+  self.assertEqual(len(txs),1);tx=txs[0];record=json.loads(tx.read_text())
+  self.assertEqual(record["application_root_sha256"],hashlib.sha256(str(app.resolve()).encode()).hexdigest())
+  other=app.parent/"other";other.mkdir(mode=0o700)
+  with self.assertRaisesRegex(TransactionError,"rollback application root identity mismatch"):
+   rollback(tx,env,application_root=other)
+  self.assertEqual(target.read_bytes(),payload);self.assertEqual(list(other.iterdir()),[])
+  rollback(tx,env,application_root=app)
+  self.assertFalse(target.exists());self.assertEqual(list(app.iterdir()),[])
+
+ def test_application_binding_missing_root_refuses_before_fetch(self):
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  with self.assertRaisesRegex(BundleError,"BUNDLE_APPLICATION_ROOT_REQUIRED"):
+   install_from_release_binding(lock,release=r,adopter=a,expected_product_ref="product-demo",env=env,fetch=fetch)
+  self.assertEqual(calls,[]);self.assertEqual(list(app.iterdir()),[])
+
+ def test_application_binding_unsafe_root_refuses_before_fetch(self):
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  alias=app.parent/"alias";alias.symlink_to(app,target_is_directory=True)
+  for invalid in (Path("relative-root"),alias):
+   with self.subTest(root=str(invalid)),self.assertRaisesRegex(BundleError,"BUNDLE_APPLICATION_ROOT_INVALID"):
+    install_from_release_binding(lock,release=r,adopter=a,expected_product_ref="product-demo",
+      env=env,fetch=fetch,application_root=invalid)
+  self.assertEqual(calls,[]);self.assertEqual(list(app.iterdir()),[])
+
+ def test_application_binding_foreign_adopter_refuses_before_fetch(self):
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  with self.assertRaisesRegex(BundleError,"BUNDLE_RELEASE_ADOPTER_BINDING_MISMATCH"):
+   install_from_release_binding(lock,release=r,adopter={**a,"release_generation":"b"*40},
+     expected_product_ref="product-demo",env=env,fetch=fetch,application_root=app)
+  self.assertEqual(calls,[]);self.assertEqual(list(app.iterdir()),[])
+
+ def test_application_binding_destination_escape_refuses_without_write(self):
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  outside=app.parent/"outside";outside.mkdir();(app/"assets").symlink_to(outside,target_is_directory=True)
+  with self.assertRaisesRegex(BundleError,"BUNDLE_FILESYSTEM_UNQUALIFIED|BUNDLE_FILESYSTEM_CHANGED_BEFORE_APPLY"):
+   install_from_release_binding(lock,release=r,adopter=a,expected_product_ref="product-demo",
+     env=env,fetch=fetch,application_root=app)
+  self.assertEqual(list(outside.iterdir()),[]);self.assertEqual(calls,[])
+
+ def test_application_binding_real_bundle_failure_rolls_back(self):
+  from native.hex.adapter.child_bundle import install_bundle
+  lock,r,a,app,payload,env,calls,fetch=self.application_fixture()
+  def fail_after_apply(*args,**kwargs):
+   # Exercise the existing child-bundle failure injection, not a mocked transaction.
+   return install_bundle(*args,**kwargs,fail_after_product=1)
+  with patch("native.hex.adapter.release_binding.install_bundle",side_effect=fail_after_apply):
+   with self.assertRaisesRegex(BundleError,"BUNDLE_APPLY_FAILED_ROLLED_BACK"):
+    install_from_release_binding(lock,release=r,adopter=a,expected_product_ref="product-demo",
+      env=env,fetch=fetch,application_root=app)
+  self.assertEqual(len(calls),1);self.assertEqual(list(app.iterdir()),[])
+  release_root=Path(env["XDG_STATE_HOME"])/"xi-io/installer/release-distributions"
+  self.assertEqual(list(release_root.glob("*.json")),[])
+
  def test_framework_private_distribution_empty_hosts_uses_existing_private_fetch(self):
   td,lock,r,a=self.fixture();self.addCleanup(td.cleanup)
   private_transport={

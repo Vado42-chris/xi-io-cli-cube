@@ -38,7 +38,8 @@ def _required_text(value, code: str) -> str:
 def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
                                  expected_product_ref: str,
                                  env: dict[str, str] | None = None,
-                                 fetch=None):
+                                 fetch=None,
+                                 application_root: Path | None = None):
     _require(isinstance(release, dict) and release.get("schema") == RELEASE_SCHEMA,
              "BUNDLE_RELEASE_PROJECTION_REQUIRED")
     _require(release.get("lifecycle") == "DISTRIBUTABLE"
@@ -82,7 +83,7 @@ def install_from_release_binding(lock: Path, *, release: dict, adopter: dict,
         "approved_lock_sha256": approved,
         "entrypoint_qualification_ref": entrypoint_qualification_ref,
         "provider_hosts": list(release_hosts),
-    }, env=env, fetch=fetch)
+    }, env=env, fetch=fetch, application_root=application_root)
 
 
 def _read_release_receipt(state_fd: int, name: str) -> dict | None:
