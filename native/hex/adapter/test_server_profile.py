@@ -329,3 +329,27 @@ class ServerPlanWithholdsUnresolvedRuntime(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW'):
    server_profile.apply_server_package(self.root,self.home,self.permissions,forged,self.home/'r.json',True)
   self.assertFalse((self.home/'r.json').exists())
+
+
+class ServerPlanApplicationRootUnits(unittest.TestCase):
+ """A unit shipped on the managed application root loads, but the plan stays withheld
+ until the application root is supplied and the unit's registration can be performed."""
+ setUp=ServerProfileTests.setUp
+ def _to_application_scope(self):
+  m=json.loads((self.root/'manifest.json').read_text())
+  m['payload'][0]['destination_scope']='application';m['payload'][0]['destination']='systemd/user/xiio-test.service'
+  (self.root/'manifest.json').write_text(json.dumps(m))
+ def test_missing_application_root_is_unresolved_and_plans_no_files(self):
+  self._to_application_scope()
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,_approved(self.root))
+  self.assertEqual(p['first_red'],'SERVER_APPLICATION_ROOT_UNRESOLVED');self.assertEqual(p['file_plan'],[])
+ def test_application_root_unit_registration_is_unresolved_not_assumed(self):
+  self._to_application_scope();app=Path(self.tmp.name)/'approot';app.mkdir()
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**_approved(self.root),'application_root':str(app)})
+  states={r['requirement']:(r['state'],r.get('code')) for r in p['readiness']}
+  self.assertEqual(states['payload_files'][0],'VERIFIED')
+  self.assertEqual(states['service_registration:api-glass-private'],('UNRESOLVED','SERVER_UNIT_REGISTRATION_UNSUPPORTED:api-glass-private'))
+  self.assertIs(p['install_ready'],False)
+  with self.assertRaisesRegex(ValueError,'SERVER_INSTALL_WITHHELD:SERVER_UNIT_REGISTRATION_UNSUPPORTED'):
+   server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,{**_approved(self.root),'application_root':str(app)})
+  self.assertEqual(list(app.iterdir()),[])

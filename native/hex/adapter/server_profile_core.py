@@ -70,7 +70,9 @@ def load_server_package(root):
   seen_units.add(unit)
   if 'required' in row and not isinstance(row['required'],bool): raise ValueError('SERVER_SERVICE_REQUIRED_FLAG_INVALID:'+sid)
   # User units must be installed by this exact payload under systemd/user.
-  matches=[e for e in manifest.entries if e.destination_scope=='xdg_config' and e.destination=='systemd/user/'+unit]
+  # A user unit is installed by this exact payload under systemd/user, either in the
+  # user's config scope or on the managed application root (then registered by link).
+  matches=[e for e in manifest.entries if e.destination_scope in ('xdg_config','application') and e.destination=='systemd/user/'+unit]
   if len(matches)!=1: raise ValueError('SERVER_USER_UNIT_NOT_IN_PAYLOAD:'+sid)
   if probe is not None:
    try:u=urllib.parse.urlparse(probe)
@@ -84,7 +86,20 @@ def _port(url):
  try:return urllib.parse.urlparse(url).port
  except Exception:return None
 
-def _readiness(doc,plan,approved_runtime):
+def _unit_scope(manifest,unit):
+ return next((e.destination_scope for e in manifest.entries if e.destination=='systemd/user/'+unit and e.destination_scope in ('xdg_config','application')),None)
+
+def _application_root(manifest,approved_runtime):
+ # The application root is an install input, never inferred from HOME.
+ if not any(e.destination_scope=='application' for e in manifest.entries):return None,None
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ v=rt.get('application_root')
+ if not isinstance(v,str) or not v.startswith('/'):return None,'SERVER_APPLICATION_ROOT_UNRESOLVED'
+ p=Path(v)
+ if p.is_symlink() or not p.is_dir():return None,'SERVER_APPLICATION_ROOT_UNRESOLVED'
+ return p,None
+
+def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None):
  # 9.5 accounting. Each requirement is VERIFIED, NOT_APPLICABLE (with reason) or
  # UNRESOLVED; a runtime check is PLANNED until the apply run records it. Verified
  # file progress never implies Ready: an unresolved service profile or runtime
@@ -92,7 +107,10 @@ def _readiness(doc,plan,approved_runtime):
  rt=approved_runtime if isinstance(approved_runtime,dict) else {}
  reserved={int(p) for p in rt.get('reserved_ports',()) if isinstance(p,int) or str(p).isdigit()}
  approved={r.get('service_id'):r for r in rt.get('services',()) if isinstance(r,dict)}
- rows=[{'requirement':'payload_files','state':'VERIFIED','detail':{'files':len(plan)}}]
+ rows=[]
+ if app_code:rows.append({'requirement':'application_root','state':'UNRESOLVED','code':app_code})
+ rows.append({'requirement':'payload_files','state':'VERIFIED' if not app_code else 'UNRESOLVED',
+              **({} if not app_code else {'code':'SERVER_PAYLOAD_PLAN_REQUIRES_APPLICATION_ROOT'}),'detail':{'files':len(plan)}})
  for svc in doc['services']:
   sid=svc['service_id'];declared=svc.get('probe');a=approved.get(sid)
   if a is None:
@@ -110,6 +128,12 @@ def _readiness(doc,plan,approved_runtime):
    continue
   rows.append({'requirement':'service_profile:'+sid,'state':'VERIFIED',
                'detail':{'declared_probe_port':_port(declared),'approved_probe_port':_port(ap),'unit':svc['unit']}})
+  if manifest is not None and _unit_scope(manifest,svc['unit'])=='application':
+   # SAM_LAW service bridge: the versioned unit stays on the application root and one
+   # registration link is created at install. This adapter does not perform that
+   # registration yet, so the requirement stays unresolved rather than assumed.
+   rows.append({'requirement':'service_registration:'+sid,'state':'UNRESOLVED','code':'SERVER_UNIT_REGISTRATION_UNSUPPORTED:'+sid,
+                'detail':{'unit':svc['unit'],'unit_scope':'application'}})
  # The binding counts only when the persisted receipt reopens through the canonical
  # verifier now (Installer #33): a receipt-shaped object is not a persisted receipt.
  b=rt.get('runtime_binding')
@@ -146,8 +170,9 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
   # A service must never be started unless the same reviewed ceiling can stop it.
   permission_profile.require_capability(permissions,'stop_services',sid)
  roots=_roots(home)
- plan=[x.__dict__ for x in plan_install(manifest,pkg['root'],roots)]
- readiness,first_red=_readiness(doc,plan,approved_runtime)
+ app_root,app_code=_application_root(manifest,approved_runtime)
+ plan=[] if app_code else [x.__dict__ for x in plan_install(manifest,pkg['root'],roots,app_root)]
+ readiness,first_red=_readiness(doc,plan,approved_runtime,manifest,app_code)
  return {
   'schema':PLAN_SCHEMA,
   'package_id':doc['package_id'],'version':doc['version'],'source_ref':doc.get('source_ref'),
@@ -334,7 +359,7 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
  live=_prepare_loaded_server_package(pkg,home,permissions,approved_runtime)
  if live!=reviewed_plan: raise ValueError('SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW')
  services=_reviewed_services(live,permissions)
- apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home))
+ apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home),application_root=_application_root(pkg['manifest'],approved_runtime)[0])
  started=[]
  try:
   _bound_installer_receipt(live,receipt_path)
