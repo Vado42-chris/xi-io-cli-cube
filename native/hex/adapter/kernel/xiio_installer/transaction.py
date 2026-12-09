@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -31,6 +32,26 @@ class PlanItem:
     expected_mode: int
     existing_mode: int | None
     overwrite: str
+
+
+def _roots_for(env: dict[str, str] | None, application_root: Path | None) -> dict[str, Path]:
+    roots = dict(xdg_roots(env))
+    if application_root is not None:
+        if not application_root.is_absolute():
+            raise TransactionError("application root must be absolute")
+        if application_root.is_symlink() or not application_root.is_dir():
+            raise TransactionError("application root must be an existing non-symlink directory")
+        roots["application"] = application_root
+    # No application root supplied: the "application" scope is absent, so any
+    # manifest row targeting it is refused by _dest_path. No $HOME fallback.
+    return roots
+
+
+def _application_root_identity(application_root: Path | None) -> str | None:
+    if application_root is None:
+        return None
+    resolved = application_root.resolve(strict=True)
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
 
 
 def _dest_path(scope: str, rel: str, roots: dict[str, Path]) -> Path:
@@ -89,9 +110,9 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None) -> list[PlanItem]:
+def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> list[PlanItem]:
     verify_payload(manifest, payload_root)
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
     plan: list[PlanItem] = []
     for entry in manifest.entries:
         dest = _dest_path(entry.destination_scope, entry.destination, roots)
@@ -350,9 +371,10 @@ def apply_install(
     receipt_path: Path,
     env: dict[str, str] | None = None,
     inject_failure_after: int | None = None,
+    application_root: Path | None = None,
 ) -> dict[str, Any]:
-    plan = plan_install(manifest, payload_root, env)
-    roots = xdg_roots(env)
+    plan = plan_install(manifest, payload_root, env, application_root)
+    roots = _roots_for(env, application_root)
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
@@ -441,6 +463,11 @@ def apply_install(
             "channel": manifest.channel,
             "fixture": manifest.fixture,
             "entries": completed,
+            "application_root_sha256": (
+                _application_root_identity(application_root)
+                if any(item.get("destination_scope") == "application" for item in completed)
+                else None
+            ),
             "absolute_paths_redacted": True,
         }
         fd, tmp_name = tempfile.mkstemp(prefix=f".{receipt_path.name}.", suffix=".tmp", dir=receipt_path.parent)
@@ -581,7 +608,7 @@ def _verify_rolled_back(entries: list[dict[str, Any]], roots: dict[str, Path]) -
             raise TransactionError(f"rollback verification failed: {scope}:{destination}")
 
 
-def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
+def rollback(receipt_path: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> None:
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -590,7 +617,14 @@ def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
     entries = receipt.get("entries")
     if not isinstance(entries, list):
         raise TransactionError("rollback receipt entries invalid")
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
+    if any(isinstance(item, dict) and item.get("destination_scope") == "application" for item in entries):
+        expected_root_identity = receipt.get("application_root_sha256")
+        if not isinstance(expected_root_identity, str) or not SHA256_RE.fullmatch(expected_root_identity):
+            raise TransactionError("rollback receipt missing application root identity")
+        observed_root_identity = _application_root_identity(application_root)
+        if observed_root_identity != expected_root_identity:
+            raise TransactionError("rollback application root identity mismatch")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
     if backup_root.is_symlink():
         raise TransactionError("rollback custody path symlink forbidden")

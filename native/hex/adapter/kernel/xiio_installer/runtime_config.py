@@ -12,6 +12,11 @@ def materialize_runtime_config(profile:RuntimeProfile,*,bindings:dict[str,str],d
  consent=compile_user_consent(profile,grants=grants,principal_ref=principal_ref)
  if "SERVER_CONFIG_UPDATE" not in set(consent["permissions"]): raise RuntimeConfigError("SERVER_CONFIG_UPDATE_NOT_GRANTED")
  if not isinstance(bindings,dict) or not bindings: raise RuntimeConfigError("RUNTIME_CONFIG_BINDINGS_REQUIRED")
+ # Consumption boundary: typed declarations must be checked before any mkdir/write.
+ # A missing configuration section retains the accepted generic legacy contract.
+ if 'configuration' in profile.raw:
+  from .runtime_configuration import validate_configuration_values
+  validate_configuration_values(profile.configuration,bindings)
  rows=[]
  for key,value in sorted(bindings.items()):
   if not isinstance(key,str) or not KEY.fullmatch(key): raise RuntimeConfigError("RUNTIME_CONFIG_KEY_INVALID")
