@@ -98,9 +98,19 @@ def _service(catalog,service_id):
  if len(matches)!=1: raise ValueError('SERVICE_ID_NOT_UNIQUE:'+str(service_id))
  return matches[0]
 
+def _user_manager_env():
+ # systemctl --user reaches the caller's own user manager only through its runtime
+ # directory. Derived from the real uid, never copied from the ambient environment.
+ env={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'}
+ runtime='/run/user/%d'%os.getuid()
+ if os.path.isdir(runtime) and os.stat(runtime).st_uid==os.getuid():
+  env['XDG_RUNTIME_DIR']=runtime
+  if os.path.exists(runtime+'/bus'): env['DBUS_SESSION_BUS_ADDRESS']='unix:path='+runtime+'/bus'
+ return env
+
 def _run(args):
  return subprocess.run(args,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                       timeout=20,env={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'})
+                       timeout=20,env=_user_manager_env())
 
 def observe_user_unit(unit):
  if not isinstance(unit,str) or not UNIT.fullmatch(unit):
