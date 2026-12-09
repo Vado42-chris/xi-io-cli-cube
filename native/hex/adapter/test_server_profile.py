@@ -11,6 +11,14 @@ import server_profile
 
 def h(b): return hashlib.sha256(b).hexdigest()
 
+
+def _approved(root, binding=None):
+    # Owner-approved runtime for fixtures: the package's own services, and a stated
+    # binding source. Real installs pass the runtime owner's selected profile.
+    doc = json.loads((Path(root) / 'server-package.json').read_text())
+    return {'services': [{k: s.get(k) for k in ('service_id', 'unit', 'probe')} for s in doc['services']],
+            'runtime_binding': binding or {'not_applicable': 'fixture server declares no runtime dependency binding'}}
+
 class ServerProfileTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -53,9 +61,9 @@ class ServerProfileTests(unittest.TestCase):
  def install(self):
   with patch.object(server_profile.service_profile,'_run',side_effect=self.run), \
        patch.object(server_profile,'_probe',return_value={'state':'PASS','status':200}):
-   plan=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   plan=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
    receipt=self.home/'receipt.json'
-   effect=server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True)
+   effect=server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True, approved_runtime=_approved(self.root))
   return plan,receipt,effect
 
  def test_server_descriptor_is_read_once_per_load(self):
@@ -82,7 +90,7 @@ class ServerProfileTests(unittest.TestCase):
  def test_prepare_requires_service_grant(self):
   denied=permission_profile.compile_profile()
   with self.assertRaisesRegex(ValueError,'CAPABILITY_NOT_GRANTED'):
-   server_profile.prepare_server_package(self.root,self.home,denied)
+   server_profile.prepare_server_package(self.root,self.home,denied, approved_runtime=_approved(self.root))
 
  def test_prepare_requires_stop_authority_before_start_is_admissible(self):
   no_stop=permission_profile.compile_profile({
@@ -90,22 +98,22 @@ class ServerProfileTests(unittest.TestCase):
    'service_scopes':['api-glass-private'],'update_policy':'review_each',
    'central_updates':False,'remote_access':False,'revoked':False})
   with self.assertRaisesRegex(ValueError,'CAPABILITY_NOT_GRANTED:stop_services'):
-   server_profile.prepare_server_package(self.root,self.home,no_stop)
+   server_profile.prepare_server_package(self.root,self.home,no_stop, approved_runtime=_approved(self.root))
 
  def test_prepare_is_review_only(self):
   with patch.object(server_profile.service_profile,'_run',side_effect=self.run):
-   p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
   self.assertFalse(p['effect_authorized']);self.assertEqual(p['payload_files'],2)
   self.assertEqual(p['installer_identity'],{
    'product_id':'xiio-test-server','profile_id':'fixture-server','version':'1','channel':'fixture','fixture':True})
 
  def test_apply_uses_one_loaded_package_generation(self):
-  p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
   receipt=self.home/'receipt.json';original=server_profile.load_server_package
   with patch.object(server_profile,'load_server_package',wraps=original) as load, \
        patch.object(server_profile.service_profile,'_run',side_effect=self.run), \
        patch.object(server_profile,'_probe',return_value={'state':'PASS','status':200}):
-   result=server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True)
+   result=server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True, approved_runtime=_approved(self.root))
   self.assertEqual(load.call_count,1)
   self.assertEqual(result['package_sha256'],p['package_sha256'])
   self.assertEqual(result['installer_identity'],p['installer_identity'])
@@ -114,10 +122,10 @@ class ServerProfileTests(unittest.TestCase):
 
  def test_changed_package_after_review_refuses(self):
   with patch.object(server_profile.service_profile,'_run',side_effect=self.run):
-   p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
    (self.root/'config.json').write_text('changed')
    with self.assertRaises(Exception):
-    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'receipt.json',True)
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'receipt.json',True, approved_runtime=_approved(self.root))
 
  def test_apply_starts_and_reads_back_then_rollback(self):
   p,receipt,result=self.install()
@@ -207,20 +215,20 @@ class ServerProfileTests(unittest.TestCase):
    return self.run(args)
   with patch.object(server_profile.service_profile,'_run',side_effect=partial_start), \
        patch.object(server_profile,'_probe',return_value={'state':'PASS','status':200}):
-   p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
    receipt=self.home/'receipt.json'
    with self.assertRaisesRegex(ValueError,'SERVER_SERVICE_START_FAILED'):
-    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True)
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True, approved_runtime=_approved(self.root))
   self.assertFalse(self.active);self.assertTrue(receipt.exists())
   self.assertFalse((self.home/'.config/systemd/user/xiio-test.service').exists())
 
  def test_failed_required_probe_rolls_back_files_and_service(self):
   with patch.object(server_profile.service_profile,'_run',side_effect=self.run), \
        patch.object(server_profile,'_probe',return_value={'state':'UNREACHABLE'}):
-   p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
    receipt=self.home/'receipt.json'
    with self.assertRaisesRegex(ValueError,'SERVER_SERVICE_PROBE_FAILED'):
-    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True)
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True, approved_runtime=_approved(self.root))
   self.assertFalse(self.active);self.assertTrue(receipt.exists())
   self.assertFalse((self.home/'.config/systemd/user/xiio-test.service').exists())
 
@@ -231,10 +239,10 @@ class ServerProfileTests(unittest.TestCase):
    return self.run(args)
   with patch.object(server_profile.service_profile,'_run',side_effect=fail_stop), \
        patch.object(server_profile,'_probe',return_value={'state':'UNREACHABLE'}):
-   p=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
    receipt=self.home/'receipt.json'
    with self.assertRaisesRegex(ValueError,'SERVER_PACKAGE_APPLY_FAILED_ROLLBACK_UNCERTAIN'):
-    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True)
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,receipt,True, approved_runtime=_approved(self.root))
   self.assertTrue(self.active);self.assertTrue(receipt.exists())
   self.assertTrue((self.home/'.config/systemd/user/xiio-test.service').exists())
 
@@ -255,6 +263,69 @@ class ServerProfileTests(unittest.TestCase):
   revoked=permission_profile.compile_profile({'profile_id':'revoked','capabilities':[],'service_scopes':[],
    'update_policy':'off','central_updates':False,'remote_access':False,'revoked':True})
   with self.assertRaisesRegex(ValueError,'PERMISSION_PROFILE_REVOKED'):
-   server_profile.prepare_server_package(self.root,self.home,revoked)
+   server_profile.prepare_server_package(self.root,self.home,revoked, approved_runtime=_approved(self.root))
 
 if __name__=='__main__':unittest.main()
+
+
+class ServerPlanWithholdsUnresolvedRuntime(unittest.TestCase):
+ setUp=ServerProfileTests.setUp
+ """9.5 regression: verified files never make a server plan Ready while its service
+ profile or runtime binding is unresolved; the approval path enforces it before any write."""
+ def _set_probe(self,url):
+  p=json.loads((self.root/'server-package.json').read_text());p['services'][0]['probe']=url
+  (self.root/'server-package.json').write_text(json.dumps(p))
+ def _calls(self):
+  calls=[]
+  def rec(args):calls.append(args);return self.run(args)
+  return calls,rec
+ def test_files_verified_but_profile_and_binding_unresolved_withholds_install(self):
+  self._set_probe('http://127.0.0.1:5201/health')
+  calls,rec=self._calls()
+  with patch.object(server_profile.service_profile,'_run',side_effect=rec):
+   plan=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+   states={r['requirement']:r['state'] for r in plan['readiness']}
+   self.assertEqual(states['payload_files'],'VERIFIED');self.assertEqual(plan['payload_files'],2)
+   self.assertEqual(states['service_profile:api-glass-private'],'UNRESOLVED')
+   self.assertEqual(states['runtime_binding'],'UNRESOLVED');self.assertEqual(states['runtime_check'],'PLANNED')
+   self.assertEqual(plan['first_red'],'SERVER_SERVICE_PROFILE_UNRESOLVED:api-glass-private')
+   self.assertIs(plan['install_ready'],False)
+   row=[r for r in plan['readiness'] if r['requirement']=='service_profile:api-glass-private'][0]
+   self.assertEqual(row['detail']['declared_probe_port'],5201)
+   with self.assertRaisesRegex(ValueError,'SERVER_INSTALL_WITHHELD:SERVER_SERVICE_PROFILE_UNRESOLVED'):
+    server_profile.apply_server_package(self.root,self.home,self.permissions,plan,self.home/'r.json',True)
+  self.assertEqual(calls,[]);self.assertEqual([p for p in self.home.rglob('*')],[])
+ def test_approved_profile_resolves_template_port_but_unresolved_binding_still_withholds(self):
+  self._set_probe('http://127.0.0.1:5201/health')
+  approved={'services':[{'service_id':'api-glass-private','unit':'xiio-test.service','probe':'http://127.0.0.1:17422/health'}],'reserved_ports':[5201]}
+  plan=server_profile.prepare_server_package(self.root,self.home,self.permissions,approved)
+  row=[r for r in plan['readiness'] if r['requirement']=='service_profile:api-glass-private'][0]
+  self.assertEqual((row['state'],row['detail']['declared_probe_port'],row['detail']['approved_probe_port']),('VERIFIED',5201,17422))
+  self.assertEqual(plan['first_red'],'SERVER_RUNTIME_BINDING_UNRESOLVED')
+  with self.assertRaisesRegex(ValueError,'SERVER_INSTALL_WITHHELD:SERVER_RUNTIME_BINDING_UNRESOLVED'):
+   server_profile.apply_server_package(self.root,self.home,self.permissions,plan,self.home/'r.json',True,approved)
+  self.assertFalse((self.home/'r.json').exists())
+ def test_reserved_approved_port_and_unit_mismatch_are_unresolved(self):
+  base={'runtime_binding':{'not_applicable':'fixture'}}
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,
+    {**base,'services':[{'service_id':'api-glass-private','unit':'xiio-test.service','probe':'http://127.0.0.1:5201/health'}],'reserved_ports':[5201]})
+  self.assertEqual(p['first_red'],'SERVER_SERVICE_PORT_RESERVED:api-glass-private')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,
+    {**base,'services':[{'service_id':'api-glass-private','unit':'other.service','probe':'http://127.0.0.1:8870/health'}]})
+  self.assertEqual(p['first_red'],'SERVER_SERVICE_PROFILE_MISMATCH:api-glass-private')
+ def test_receipt_shaped_object_is_not_a_verified_binding(self):
+  svc={'services':[{'service_id':'api-glass-private','unit':'xiio-test.service','probe':'http://127.0.0.1:8870/health'}]}
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,
+    {**svc,'runtime_binding':{'state':'VERIFIED','custody_verified':True,'dependency_id':'x','owner_repo':'o/r','accepted_generation':'a'*40}})
+  self.assertEqual(p['first_red'],'SERVER_RUNTIME_BINDING_UNRESOLVED')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,
+    {**svc,'runtime_binding':{'receipt_path':str(self.home/'missing.binding.json'),'dependency_id':'x','owner_repo':'o/r','accepted_generation':'a'*40}})
+  self.assertEqual(p['first_red'],'SERVER_RUNTIME_BINDING_UNVERIFIED')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**svc,'runtime_binding':{'not_applicable':'  '}})
+  self.assertEqual(p['first_red'],'SERVER_RUNTIME_BINDING_UNRESOLVED')
+ def test_a_plan_edited_to_say_ready_is_refused(self):
+  plan=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+  forged={**plan,'first_red':None,'install_ready':True}
+  with self.assertRaisesRegex(ValueError,'SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW'):
+   server_profile.apply_server_package(self.root,self.home,self.permissions,forged,self.home/'r.json',True)
+  self.assertFalse((self.home/'r.json').exists())
