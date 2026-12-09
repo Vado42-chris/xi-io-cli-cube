@@ -17,6 +17,14 @@ import server_profile
 def digest(value): return hashlib.sha256(value).hexdigest()
 
 
+
+def _approved(root, binding=None):
+    # Owner-approved runtime for fixtures: the package's own services, and a stated
+    # binding source. Real installs pass the runtime owner's selected profile.
+    doc = json.loads((Path(root) / 'server-package.json').read_text())
+    return {'services': [{k: s.get(k) for k in ('service_id', 'unit', 'probe')} for s in doc['services']],
+            'runtime_binding': binding or {'not_applicable': 'fixture server declares no runtime dependency binding'}}
+
 class ServerUpdateRollbackTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -73,7 +81,7 @@ class ServerUpdateRollbackTests(unittest.TestCase):
   return SimpleNamespace(returncode=1,stdout='',stderr='unexpected')
 
  def plan(self):
-  plan=server_profile.prepare_server_package(self.root,self.home,self.permissions)
+  plan=server_profile.prepare_server_package(self.root,self.home,self.permissions, approved_runtime=_approved(self.root))
   actions={row['destination']:row['action'] for row in plan['file_plan']}
   self.assertEqual(actions['systemd/user/xiio-test.service'],'backup_replace')
   self.assertEqual(actions['xiio/test/config.json'],'backup_replace')
@@ -83,7 +91,7 @@ class ServerUpdateRollbackTests(unittest.TestCase):
   plan=self.plan();receipt=self.home/'receipt.json'
   with patch.object(server_profile.service_profile,'_run',side_effect=self.fake_run), \
        patch.object(server_profile,'_probe',return_value={'state':'PASS','status':200}):
-   server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True)
+   server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True, approved_runtime=_approved(self.root))
    self.events=[]
    result=server_profile.rollback_server_package(self.home,self.permissions,plan,receipt,True)
   self.assertEqual(self.unit_path.read_bytes(),self.old_unit)
@@ -100,7 +108,7 @@ class ServerUpdateRollbackTests(unittest.TestCase):
   with patch.object(server_profile.service_profile,'_run',side_effect=self.fake_run), \
        patch.object(server_profile,'_probe',return_value={'state':'UNREACHABLE'}):
    with self.assertRaisesRegex(ValueError,'SERVER_SERVICE_PROBE_FAILED'):
-    server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True)
+    server_profile.apply_server_package(self.root,self.home,self.permissions,plan,receipt,True, approved_runtime=_approved(self.root))
   self.assertEqual(self.unit_path.read_bytes(),self.old_unit)
   self.assertEqual(self.config_path.read_bytes(),self.old_config)
   self.assertTrue(self.active)

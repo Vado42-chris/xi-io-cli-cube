@@ -24,6 +24,14 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+
+def _approved(root, binding=None):
+    # Owner-approved runtime for fixtures: the package's own services, and a stated
+    # binding source. Real installs pass the runtime owner's selected profile.
+    doc = json.loads((Path(root) / 'server-package.json').read_text())
+    return {'services': [{k: s.get(k) for k in ('service_id', 'unit', 'probe')} for s in doc['services']],
+            'runtime_binding': binding or {'not_applicable': 'fixture server declares no runtime dependency binding'}}
+
 class FakeFrameworkProductApiReader:
     def __init__(self, *, substitute_on_reopen=False):
         self.substitute_on_reopen = substitute_on_reopen
@@ -238,7 +246,7 @@ class ServerProductApiBindingTests(unittest.TestCase):
 
     def test_nonfixture_prepare_refuses_without_installed_framework_context(self):
         with self.assertRaisesRegex(ValueError, "FRAMEWORK_CONTEXT_REQUIRED"):
-            server_profile.prepare_server_package(self.root, self.home, self.permissions)
+            server_profile.prepare_server_package(self.root, self.home, self.permissions, approved_runtime=_approved(self.root, {'produced_by_install': True}))
         self.assertFalse((self.home / ".config/systemd/user/xiio-bound.service").exists())
 
     def test_install_binds_service_readback_to_exact_framework_declaration(self):
@@ -247,12 +255,12 @@ class ServerProductApiBindingTests(unittest.TestCase):
         with self.context(reader), \
              patch.object(server_profile.service_profile, "_run", side_effect=self.systemctl), \
              patch.object(server_profile, "_probe", return_value={"state": "PASS", "status": 200}):
-            plan = server_profile.prepare_server_package(self.root, self.home, self.permissions)
+            plan = server_profile.prepare_server_package(self.root, self.home, self.permissions, approved_runtime=_approved(self.root, {'produced_by_install': True}))
             self.assertEqual(plan["product_api_binding"]["state"],
                              "SOURCE_DECLARATION_VERIFIED")
             self.assertFalse(plan["service_advertisement_eligible"])
             effect = server_profile.apply_server_package(
-                self.root, self.home, self.permissions, plan, receipt, True)
+                self.root, self.home, self.permissions, plan, receipt, True, approved_runtime=_approved(self.root, {'produced_by_install': True}))
         self.assertTrue(effect["service_advertisement_eligible"])
         binding = effect["product_api_binding"]
         self.assertEqual(binding["state"], "INSTALLED_DECLARATION_READBACK_VERIFIED")
@@ -296,10 +304,10 @@ class ServerProductApiBindingTests(unittest.TestCase):
         with self.context(reader), \
              patch.object(server_profile.service_profile, "_run", side_effect=self.systemctl), \
              patch.object(server_profile, "_probe", return_value={"state": "PASS", "status": 200}):
-            plan = server_profile.prepare_server_package(self.root, self.home, self.permissions)
+            plan = server_profile.prepare_server_package(self.root, self.home, self.permissions, approved_runtime=_approved(self.root, {'produced_by_install': True}))
             with self.assertRaisesRegex(ValueError, "BINDING_FAILED_ROLLED_BACK"):
                 server_profile.apply_server_package(
-                    self.root, self.home, self.permissions, plan, receipt, True)
+                    self.root, self.home, self.permissions, plan, receipt, True, approved_runtime=_approved(self.root, {'produced_by_install': True}))
         self.assertFalse(self.active)
         self.assertFalse((self.home / ".config/systemd/user/xiio-bound.service").exists())
         binding_path = Path(str(receipt) + ".product-api-binding.json")

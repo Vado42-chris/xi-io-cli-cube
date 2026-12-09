@@ -12,6 +12,7 @@ import hashlib, json, os, re, urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 from xiio_installer.manifest import load_manifest, verify_payload
 from xiio_installer.transaction import plan_install, apply_install, rollback
+from xiio_installer.dependency_receipt_verification import verify_dependency_binding_receipt
 import permission_profile
 import service_profile
 
@@ -79,7 +80,64 @@ def load_server_package(root):
  return {'document':doc,'manifest':manifest,'manifest_path':payload_manifest,
          'package_sha256':sha(descriptor_bytes),'root':root}
 
-def _prepare_loaded_server_package(pkg,home,permissions):
+def _port(url):
+ try:return urllib.parse.urlparse(url).port
+ except Exception:return None
+
+def _readiness(doc,plan,approved_runtime):
+ # 9.5 accounting. Each requirement is VERIFIED, NOT_APPLICABLE (with reason) or
+ # UNRESOLVED; a runtime check is PLANNED until the apply run records it. Verified
+ # file progress never implies Ready: an unresolved service profile or runtime
+ # binding withholds Install regardless of how many files verified.
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ reserved={int(p) for p in rt.get('reserved_ports',()) if isinstance(p,int) or str(p).isdigit()}
+ approved={r.get('service_id'):r for r in rt.get('services',()) if isinstance(r,dict)}
+ rows=[{'requirement':'payload_files','state':'VERIFIED','detail':{'files':len(plan)}}]
+ for svc in doc['services']:
+  sid=svc['service_id'];declared=svc.get('probe');a=approved.get(sid)
+  if a is None:
+   rows.append({'requirement':'service_profile:'+sid,'state':'UNRESOLVED','code':'SERVER_SERVICE_PROFILE_UNRESOLVED:'+sid,
+                'detail':{'declared_probe_port':_port(declared),'approved_profile':None}})
+   continue
+  ap=a.get('probe')
+  if a.get('unit')!=svc['unit'] or (ap is not None and _port(ap) is None):
+   rows.append({'requirement':'service_profile:'+sid,'state':'UNRESOLVED','code':'SERVER_SERVICE_PROFILE_MISMATCH:'+sid,
+                'detail':{'declared_unit':svc['unit'],'approved_unit':a.get('unit')}})
+   continue
+  if ap is not None and _port(ap) in reserved:
+   rows.append({'requirement':'service_profile:'+sid,'state':'UNRESOLVED','code':'SERVER_SERVICE_PORT_RESERVED:'+sid,
+                'detail':{'approved_probe_port':_port(ap)}})
+   continue
+  rows.append({'requirement':'service_profile:'+sid,'state':'VERIFIED',
+               'detail':{'declared_probe_port':_port(declared),'approved_probe_port':_port(ap),'unit':svc['unit']}})
+ # The binding counts only when the persisted receipt reopens through the canonical
+ # verifier now (Installer #33): a receipt-shaped object is not a persisted receipt.
+ b=rt.get('runtime_binding')
+ state,code,detail='UNRESOLVED','SERVER_RUNTIME_BINDING_UNRESOLVED',None
+ if isinstance(b,dict) and b.get('receipt_path'):
+  try:
+   v=verify_dependency_binding_receipt(Path(str(b['receipt_path'])),expected_dependency_id=str(b.get('dependency_id') or ''),
+     expected_owner_repo=str(b.get('owner_repo') or ''),expected_generation=str(b.get('accepted_generation') or ''))
+   if v.get('state')=='VERIFIED' and v.get('custody_verified') is True:
+    state,code,detail='VERIFIED',None,{k:v.get(k) for k in ('dependency_id','owner_repo','accepted_generation')}
+   else:code='SERVER_RUNTIME_BINDING_UNVERIFIED'
+  except Exception as e:
+   code='SERVER_RUNTIME_BINDING_UNVERIFIED';detail={'cause':str(e)[:120]}
+ if isinstance(b,dict) and not b.get('receipt_path'):
+  na=b.get('not_applicable')
+  if isinstance(na,str) and na.strip():
+   state,code,detail='NOT_APPLICABLE',None,{'reason':na.strip()[:200]}
+  elif b.get('produced_by_install') is True:
+   state,code,detail='PLANNED',None,{'produced_by':'install apply, verified before services start'}
+ row={'requirement':'runtime_binding','state':state}
+ if code:row['code']=code
+ if detail:row['detail']=detail
+ rows.append(row)
+ rows.append({'requirement':'runtime_check','state':'PLANNED'})
+ first=next((r['code'] for r in rows if r['state']=='UNRESOLVED'),None)
+ return rows,first
+
+def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
  doc=pkg['document'];manifest=pkg['manifest']
  service_ids=[x['service_id'] for x in doc['services']]
  for sid in service_ids:
@@ -89,6 +147,7 @@ def _prepare_loaded_server_package(pkg,home,permissions):
   permission_profile.require_capability(permissions,'stop_services',sid)
  roots=_roots(home)
  plan=[x.__dict__ for x in plan_install(manifest,pkg['root'],roots)]
+ readiness,first_red=_readiness(doc,plan,approved_runtime)
  return {
   'schema':PLAN_SCHEMA,
   'package_id':doc['package_id'],'version':doc['version'],'source_ref':doc.get('source_ref'),
@@ -96,14 +155,15 @@ def _prepare_loaded_server_package(pkg,home,permissions):
   'installer_identity':_manifest_identity(manifest),
   'services':doc['services'],'file_plan':plan,
   'payload_files':len(plan),'effect_authorized':False,
-  'first_red':None,
+  'readiness':readiness,'install_ready':first_red is None,
+  'first_red':first_red,
   'hard':['PACKAGE_PRESENT!=INSTALLED','INSTALL_PLAN!=INSTALL_APPLY',
           'START_ALLOWED!=START_APPROVED','CENTRAL_REQUEST!=LOCAL_AUTHORITY',
           'USER_SERVICE_ONLY','ROLLBACK_REQUIRED'],
  }
 
-def prepare_server_package(package_root,home,permissions):
- return _prepare_loaded_server_package(load_server_package(package_root),home,permissions)
+def prepare_server_package(package_root,home,permissions,approved_runtime=None):
+ return _prepare_loaded_server_package(load_server_package(package_root),home,permissions,approved_runtime)
 
 class _NoProbeRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -264,12 +324,14 @@ def _rollback_with_readback(home,permissions,reviewed_plan,services,receipt_path
   row['final']=final
  return stopped
 
-def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_path,approved):
+def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_path,approved,approved_runtime=None):
  if approved is not True: raise ValueError('EXPLICIT_SERVER_PACKAGE_APPROVAL_REQUIRED')
  # Load once, compile the review from that exact object, and apply the same
  # manifest/payload identity. A second package read cannot replace reviewed bytes.
+ if not isinstance(reviewed_plan,dict) or reviewed_plan.get('install_ready') is not True or reviewed_plan.get('first_red') is not None:
+  raise ValueError('SERVER_INSTALL_WITHHELD:'+str((reviewed_plan or {}).get('first_red') if isinstance(reviewed_plan,dict) else 'PLAN_INVALID'))
  pkg=load_server_package(package_root)
- live=_prepare_loaded_server_package(pkg,home,permissions)
+ live=_prepare_loaded_server_package(pkg,home,permissions,approved_runtime)
  if live!=reviewed_plan: raise ValueError('SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW')
  services=_reviewed_services(live,permissions)
  apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home))
