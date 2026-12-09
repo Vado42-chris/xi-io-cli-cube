@@ -413,9 +413,9 @@ def _invalidate_binding(binding_path, source_binding):
     raise ValueError("SERVER_PRODUCT_API_BINDING_STILL_VERIFIES_AFTER_ROLLBACK")
 
 
-def prepare_server_package(package_root, home, permissions):
+def prepare_server_package(package_root, home, permissions, approved_runtime=None):
     pkg = _CORE_LOAD_SERVER_PACKAGE(package_root)
-    core_plan = _CORE_PREPARE_LOADED_SERVER_PACKAGE(pkg, home, permissions)
+    core_plan = _CORE_PREPARE_LOADED_SERVER_PACKAGE(pkg, home, permissions, approved_runtime)
     if pkg["manifest"].fixture:
         return core_plan
     context = _PRODUCT_API_CONTEXT.get()
@@ -427,13 +427,13 @@ def prepare_server_package(package_root, home, permissions):
     }
 
 
-def apply_server_package(package_root, home, permissions, reviewed_plan, receipt_path, approved):
+def apply_server_package(package_root, home, permissions, reviewed_plan, receipt_path, approved, approved_runtime=None):
     pkg = _CORE_LOAD_SERVER_PACKAGE(package_root)
     if pkg["manifest"].fixture:
         return _CORE_APPLY_SERVER_PACKAGE(
-            package_root, home, permissions, reviewed_plan, receipt_path, approved)
+            package_root, home, permissions, reviewed_plan, receipt_path, approved, approved_runtime)
     context = _PRODUCT_API_CONTEXT.get()
-    live = prepare_server_package(package_root, home, permissions)
+    live = prepare_server_package(package_root, home, permissions, approved_runtime)
     if live != reviewed_plan:
         raise ValueError("SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW")
     core_review = _core_plan(reviewed_plan)
@@ -441,7 +441,7 @@ def apply_server_package(package_root, home, permissions, reviewed_plan, receipt
     applied = False
     try:
         effect = _CORE_APPLY_SERVER_PACKAGE(
-            package_root, home, permissions, core_review, receipt_path, approved)
+            package_root, home, permissions, core_review, receipt_path, approved, approved_runtime)
         applied = True
         _persist_dependency_binding(pkg, home, reviewed_plan, receipt_path, binding_path)
         installed_binding = _reopen_installed_binding(
