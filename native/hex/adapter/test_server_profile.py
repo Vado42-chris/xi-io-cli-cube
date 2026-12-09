@@ -412,8 +412,51 @@ class ServerPlanRequiredSettingsFiles(unittest.TestCase):
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,_approved(self.root,{'produced_by_install':True}))
   self.assertEqual(p['first_red'],'SERVER_RUNTIME_CONFIG_UNRESOLVED:xi-io/t/runtime.env')
   self.assertNotIn('runtime_config:xi-io/t/optional.env',[r['requirement'] for r in p['readiness']])
- def test_pinned_input_still_withheld_until_materialization_is_wired(self):
-  i=Path(self.tmp.name)/'input.json';i.write_text('{}')
-  rt={**_approved(self.root,{'produced_by_install':True}),'runtime_config':[{'destination':'xi-io/t/runtime.env','input':str(i),'sha256':hashlib.sha256(b'{}').hexdigest()}]}
+ def _profile_and_input(self,env):
+  d=Path(self.tmp.name)
+  src=(Path(server_profile.__file__).parent/'test_runtime_config.py').read_text()
+  prof=json.loads(src.split("p.write_text('",1)[1].split("')",1)[0])
+  pp=d/'profile.json';pp.write_text(json.dumps(prof))
+  ip=d/'input.json';ip.write_text(json.dumps({'destination':'xi-io/t/runtime.env','environment':env}))
+  return {'destination':'xi-io/t/runtime.env','input':str(ip),'sha256':hashlib.sha256(ip.read_bytes()).hexdigest(),
+          'runtime_profile':str(pp),'runtime_profile_sha256':hashlib.sha256(pp.read_bytes()).hexdigest(),'grants':['SERVER_CONFIG_UPDATE']}
+ def test_pinned_owner_input_is_materialized_by_installer_and_old_bytes_restored_on_failure(self):
+  from types import SimpleNamespace as N
+  f=self.home/'.config/xi-io/t/runtime.env';f.parent.mkdir(parents=True);f.write_bytes(b'OLD=1\n')
+  rt={**_approved(self.root,{'produced_by_install':True}),'runtime_config':[self._profile_and_input({'XIIO_A':'/data/a'})]}
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,rt)
-  self.assertEqual(p['first_red'],'SERVER_RUNTIME_CONFIG_APPLY_UNSUPPORTED:xi-io/t/runtime.env')
+  self.assertIsNone(p['first_red']);row=[r for r in p['readiness'] if r['requirement']=='runtime_config:xi-io/t/runtime.env'][0]
+  self.assertEqual((row['detail']['action'],row['detail']['keys'],row['detail']['replaces_existing']),('materialize',['XIIO_A'],True))
+  self.assertNotIn('/data/a',json.dumps(p))
+  seen={}
+  def run(a):
+   if a[:3]==['systemctl','--user','start']: seen['during']=f.read_bytes()
+   return N(returncode=0,stdout='LoadState=loaded\nActiveState=inactive\nSubState=dead\n',stderr='')
+  with patch.object(server_profile.service_profile,'_run',side_effect=run):
+   with self.assertRaises(ValueError):
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,rt)
+  self.assertEqual(seen['during'],b'XIIO_A=/data/a\n')
+  self.assertEqual(f.read_bytes(),b'OLD=1\n')
+
+
+class ServerPlanApplicationRootBridgeFile(unittest.TestCase):
+ """SAM_LAW service bridge: application-root.env is one line naming the application root.
+ Absent: planned for creation. A different existing root: conflict, never overwritten."""
+ def setUp(self):
+  ServerPlanRequiredSettingsFiles.setUp(self)
+  self.app=Path(self.tmp.name)/'approot';self.app.mkdir()
+  m=json.loads((self.root/'manifest.json').read_text());e=m['payload'][0]
+  unit=b'[Service]\nEnvironmentFile=%h/.config/xi-io/t/application-root.env\nExecStart=/usr/bin/true\n'
+  (self.root/e['source']).write_bytes(unit);e['sha256']=hashlib.sha256(unit).hexdigest();e['size']=len(unit)
+  (self.root/'manifest.json').write_text(json.dumps(m))
+  self.rt={**_approved(self.root,{'produced_by_install':True}),'application_root':str(self.app),
+           'application_root_env':{'destination':'xi-io/t/application-root.env','key':'XIIO_APP_ROOT'}}
+ def test_different_existing_root_is_a_conflict_and_untouched(self):
+  f=self.home/'.config/xi-io/t/application-root.env';f.parent.mkdir(parents=True);f.write_text('XIIO_APP_ROOT=/old/root\n')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
+  self.assertEqual(p['first_red'],'SERVER_APPLICATION_ROOT_ENV_CONFLICT:xi-io/t/application-root.env')
+  self.assertEqual(f.read_text(),'XIIO_APP_ROOT=/old/root\n')
+ def test_absent_bridge_file_is_planned_from_application_root(self):
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
+  row=[r for r in p['readiness'] if r['requirement']=='runtime_config:xi-io/t/application-root.env'][0]
+  self.assertEqual((row['state'],row['detail']['action']),('VERIFIED','create_bridge'))

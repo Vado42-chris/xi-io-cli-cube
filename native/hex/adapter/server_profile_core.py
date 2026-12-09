@@ -155,12 +155,34 @@ def _required_environment_files(unit_bytes,home):
   out.append(v.replace('%h',str(home)))
  return out
 
-def _runtime_config_rows(doc,manifest,root,home,approved_runtime):
- # A required settings file is VERIFIED only when the approved runtime pins the owner's
- # input for it (path + sha256) and the file lies under the user's config home. A file
- # left by an earlier generation is never taken as this generation's settings.
+def _app_root_env(rt):
+ a=rt.get('application_root_env')
+ if isinstance(a,dict) and isinstance(a.get('destination'),str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,95}',str(a.get('key') or '')): return a
+ return None
+
+def _load_runtime_config_input(pin,rel):
+ # Owner runtime-config input (e.g. xiio.sam-law.runtime-config-input/v1), pinned by sha256,
+ # plus the runtime profile the Installer materializes it against. Values are never echoed.
+ ip=Path(str(pin.get('input') or ''));pp=Path(str(pin.get('runtime_profile') or ''))
+ for path,sha in ((ip,pin.get('sha256')),(pp,pin.get('runtime_profile_sha256'))):
+  if not path.is_absolute() or path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:
+   return None,'SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH:'+rel
+ try: doc=json.loads(ip.read_text(encoding='utf-8'))
+ except (ValueError,UnicodeError): return None,'SERVER_RUNTIME_CONFIG_INPUT_INVALID:'+rel
+ env=doc.get('environment') if isinstance(doc,dict) else None
+ if doc.get('destination')!=rel or not isinstance(env,dict) or not env or not all(isinstance(v,str) and v for v in env.values()):
+  return None,'SERVER_RUNTIME_CONFIG_INPUT_INVALID:'+rel
+ if not isinstance(pin.get('grants'),list): return None,'SERVER_RUNTIME_CONFIG_GRANTS_REQUIRED:'+rel
+ return {'environment':env,'runtime_profile':pp,'grants':[str(g) for g in pin['grants']]},None
+
+def _runtime_config_rows(doc,manifest,root,home,approved_runtime,app_root=None):
+ # Each required settings file of the registered unit must be produced by this install:
+ # the application-root bridge file (one line naming the application root; a different
+ # existing root is a conflict, never overwritten), or an owner input materialized by the
+ # Installer. A file left by an earlier generation never counts.
  rt=approved_runtime if isinstance(approved_runtime,dict) else {}
  pins={r.get('destination'):r for r in (rt.get('runtime_config') or []) if isinstance(r,dict)}
+ bridge=_app_root_env(rt)
  cfg_home=Path(home)/'.config';rows=[]
  for svc in doc['services']:
   entry=next((e for e in manifest.entries if e.destination=='systemd/user/'+svc['unit'] and e.destination_scope in ('xdg_config','application')),None)
@@ -170,16 +192,33 @@ def _runtime_config_rows(doc,manifest,root,home,approved_runtime):
    try: rel=str(path.relative_to(cfg_home))
    except ValueError:
     rows.append({'requirement':'runtime_config:'+f,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_OUTSIDE_CONFIG_HOME'});continue
+   req='runtime_config:'+rel
+   if bridge and bridge['destination']==rel:
+    if app_root is None:
+     v=rt.get('application_root');cand=Path(v) if isinstance(v,str) and v.startswith('/') else None
+     if cand is not None and not cand.is_symlink() and cand.is_dir(): app_root=cand
+    if app_root is None:
+     rows.append({'requirement':req,'state':'UNRESOLVED','code':'SERVER_APPLICATION_ROOT_UNRESOLVED'});continue
+    line='%s=%s\n'%(bridge['key'],app_root)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+     rows.append({'requirement':req,'state':'UNRESOLVED','code':'SERVER_APPLICATION_ROOT_ENV_UNTRUSTED:'+rel});continue
+    if path.exists():
+     cur=path.read_text(encoding='utf-8',errors='replace')
+     if cur==line: rows.append({'requirement':req,'state':'VERIFIED','detail':{'action':'present','key':bridge['key']}})
+     else:
+      other=[l.split('=',1)[1] for l in cur.splitlines() if l.startswith(bridge['key']+'=')]
+      rows.append({'requirement':req,'state':'UNRESOLVED','code':'SERVER_APPLICATION_ROOT_ENV_CONFLICT:'+rel,
+                   'detail':{'existing_root':other[0] if len(other)==1 else None,'expected_root':str(app_root)}})
+     continue
+    rows.append({'requirement':req,'state':'VERIFIED','detail':{'action':'create_bridge','key':bridge['key'],'path':str(path),'line_sha256':hashlib.sha256(line.encode()).hexdigest()}})
+    continue
    pin=pins.get(rel)
    if pin is None:
-    rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_UNRESOLVED:'+rel,
-                 'detail':{'existing_file_ignored':path.exists()}});continue
-   ip=Path(str(pin.get('input') or ''))
-   if not ip.is_absolute() or ip.is_symlink() or not ip.is_file() or hashlib.sha256(ip.read_bytes()).hexdigest()!=pin.get('sha256'):
-    rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH:'+rel});continue
-   # Materialization through the Installer at apply is not wired in this adapter yet.
-   rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_APPLY_UNSUPPORTED:'+rel,
-                'detail':{'input_sha256':pin['sha256']}})
+    rows.append({'requirement':req,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_UNRESOLVED:'+rel,'detail':{'existing_file_ignored':path.exists()}});continue
+   loaded,code=_load_runtime_config_input(pin,rel)
+   if code: rows.append({'requirement':req,'state':'UNRESOLVED','code':code});continue
+   rows.append({'requirement':req,'state':'VERIFIED','detail':{'action':'materialize','path':str(path),'input_sha256':pin['sha256'],
+                'keys':sorted(loaded['environment']),'replaces_existing':path.exists()}})
  return rows
 
 def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None,home=None,app_root=None):
@@ -253,7 +292,7 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
  app_root,app_code=_application_root(manifest,approved_runtime)
  plan=[] if app_code else [x.__dict__ for x in plan_install(manifest,pkg['root'],roots,app_root)]
  readiness,first_red=_readiness(doc,plan,approved_runtime,manifest,app_code,home,app_root)
- cfg=_runtime_config_rows(doc,manifest,pkg['root'],home,approved_runtime)
+ cfg=_runtime_config_rows(doc,manifest,pkg['root'],home,approved_runtime,app_root)
  if cfg:
   # Settings rows sit before runtime_check; any unresolved one withholds Install.
   at=next((i for i,r in enumerate(readiness) if r['requirement']=='runtime_check'),len(readiness))
@@ -447,7 +486,7 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
  services=_reviewed_services(live,permissions)
  app_root=_application_root(pkg['manifest'],approved_runtime)[0]
  apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home),application_root=app_root)
- started=[];linked=[];stopped_predecessors=[]
+ started=[];linked=[];stopped_predecessors=[];written=[]
  try:
   _bound_installer_receipt(live,receipt_path)
   for r in live['readiness']:
@@ -456,6 +495,7 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
     link=Path(d['link']);link.parent.mkdir(parents=True,exist_ok=True)
     os.symlink(d['target'],link);linked.append(link)
     if os.readlink(link)!=d['target']: raise ValueError('SERVER_UNIT_REGISTRATION_READBACK_FAILED')
+  _write_runtime_config(live,approved_runtime,home,written)
   r=service_profile._run(['systemctl','--user','daemon-reload'])
   if r.returncode!=0: raise ValueError('SYSTEMD_USER_DAEMON_RELOAD_FAILED')
   for pr in _predecessors(approved_runtime):
@@ -485,15 +525,53 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
           'package_id':live['package_id'],'package_sha256':live['package_sha256'],
           'installer_identity':live['installer_identity'],
           'permission_digest':permissions['permission_digest'],'services':started,
-          'registered_links':[str(x) for x in linked],'stopped_predecessors':stopped_predecessors,
+          'registered_links':[str(x) for x in linked],'runtime_config':[{'path':str(w['path']),'sha256':w['after_sha256']} for w in written],'stopped_predecessors':stopped_predecessors,
           'installer_receipt':str(receipt_path),'effect_authorized':True}
  except Exception:
   try:
    _rollback_with_readback(home,permissions,live,started,receipt_path)
+   _restore_runtime_config(written)
    _restore_registration_and_predecessors(linked,stopped_predecessors,permissions)
   except Exception as rb:
    raise ValueError('SERVER_PACKAGE_APPLY_FAILED_ROLLBACK_UNCERTAIN') from rb
   raise
+
+def _write_private_bytes(path,data):
+ path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+ tmp=path.with_name('.'+path.name+'.hex-tmp');tmp.write_bytes(data);os.chmod(tmp,0o600);os.replace(tmp,path)
+ if path.read_bytes()!=data: raise ValueError('SERVER_RUNTIME_CONFIG_READBACK_MISMATCH')
+
+def _write_runtime_config(live,approved_runtime,home,written):
+ from xiio_installer.runtime_profile import load_runtime_profile
+ from xiio_installer.runtime_config import materialize_runtime_config
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ pins={r.get('destination'):r for r in (rt.get('runtime_config') or []) if isinstance(r,dict)}
+ bridge=_app_root_env(rt);app_root=rt.get('application_root')
+ for r in live['readiness']:
+  d=r.get('detail') or {}
+  if not r['requirement'].startswith('runtime_config:') or d.get('action') not in ('create_bridge','materialize'): continue
+  rel=r['requirement'].split(':',1)[1];path=Path(home)/'.config'/rel
+  before=path.read_bytes() if path.is_file() and not path.is_symlink() else None
+  rec={'path':path,'before':before,'after_sha256':None};written.append(rec)
+  if d['action']=='create_bridge':
+   if before is not None: raise ValueError('SERVER_APPLICATION_ROOT_ENV_APPEARED:'+rel)
+   data=('%s=%s\n'%(bridge['key'],app_root)).encode()
+   if hashlib.sha256(data).hexdigest()!=d['line_sha256']: raise ValueError('SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW')
+   _write_private_bytes(path,data)
+  else:
+   loaded,code=_load_runtime_config_input(pins.get(rel) or {},rel)
+   if code: raise ValueError(code)
+   materialize_runtime_config(load_runtime_profile(loaded['runtime_profile']),bindings=loaded['environment'],destination=rel,
+                              grants=loaded['grants'],xdg_config_home=Path(home)/'.config')
+  rec['after_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+
+def _restore_runtime_config(written):
+ # Restore exactly what was there before; remove only what this install created and
+ # only while it still holds the bytes this install wrote.
+ for rec in reversed(written):
+  path=rec['path']
+  if rec['before'] is not None: _write_private_bytes(path,rec['before'])
+  elif path.is_file() and rec['after_sha256'] and hashlib.sha256(path.read_bytes()).hexdigest()==rec['after_sha256']: path.unlink()
 
 def _restore_registration_and_predecessors(linked,stopped_predecessors,permissions):
  for link in linked:
