@@ -144,6 +144,44 @@ def _predecessor_rows(sid,probe,approved_runtime):
   out.append({'requirement':'probe_port:'+sid,'state':'UNRESOLVED','code':'SERVER_PROBE_PORT_OCCUPIED:'+sid,'detail':{'port':_port(probe)}})
  return out
 
+def _required_environment_files(unit_bytes,home):
+ # Required (not '-'-prefixed) EnvironmentFile= entries of a unit, %h resolved to home.
+ out=[]
+ for line in unit_bytes.decode('utf-8','replace').splitlines():
+  line=line.strip()
+  if not line.startswith('EnvironmentFile='): continue
+  v=line.split('=',1)[1].strip()
+  if v.startswith('-'): continue
+  out.append(v.replace('%h',str(home)))
+ return out
+
+def _runtime_config_rows(doc,manifest,root,home,approved_runtime):
+ # A required settings file is VERIFIED only when the approved runtime pins the owner's
+ # input for it (path + sha256) and the file lies under the user's config home. A file
+ # left by an earlier generation is never taken as this generation's settings.
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ pins={r.get('destination'):r for r in (rt.get('runtime_config') or []) if isinstance(r,dict)}
+ cfg_home=Path(home)/'.config';rows=[]
+ for svc in doc['services']:
+  entry=next((e for e in manifest.entries if e.destination=='systemd/user/'+svc['unit'] and e.destination_scope in ('xdg_config','application')),None)
+  if entry is None: continue
+  for f in _required_environment_files((Path(root)/entry.source).read_bytes(),home):
+   path=Path(f)
+   try: rel=str(path.relative_to(cfg_home))
+   except ValueError:
+    rows.append({'requirement':'runtime_config:'+f,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_OUTSIDE_CONFIG_HOME'});continue
+   pin=pins.get(rel)
+   if pin is None:
+    rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_UNRESOLVED:'+rel,
+                 'detail':{'existing_file_ignored':path.exists()}});continue
+   ip=Path(str(pin.get('input') or ''))
+   if not ip.is_absolute() or ip.is_symlink() or not ip.is_file() or hashlib.sha256(ip.read_bytes()).hexdigest()!=pin.get('sha256'):
+    rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH:'+rel});continue
+   # Materialization through the Installer at apply is not wired in this adapter yet.
+   rows.append({'requirement':'runtime_config:'+rel,'state':'UNRESOLVED','code':'SERVER_RUNTIME_CONFIG_APPLY_UNSUPPORTED:'+rel,
+                'detail':{'input_sha256':pin['sha256']}})
+ return rows
+
 def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None,home=None,app_root=None):
  # 9.5 accounting. Each requirement is VERIFIED, NOT_APPLICABLE (with reason) or
  # UNRESOLVED; a runtime check is PLANNED until the apply run records it. Verified
@@ -215,6 +253,12 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
  app_root,app_code=_application_root(manifest,approved_runtime)
  plan=[] if app_code else [x.__dict__ for x in plan_install(manifest,pkg['root'],roots,app_root)]
  readiness,first_red=_readiness(doc,plan,approved_runtime,manifest,app_code,home,app_root)
+ cfg=_runtime_config_rows(doc,manifest,pkg['root'],home,approved_runtime)
+ if cfg:
+  # Settings rows sit before runtime_check; any unresolved one withholds Install.
+  at=next((i for i,r in enumerate(readiness) if r['requirement']=='runtime_check'),len(readiness))
+  readiness[at:at]=cfg
+  first_red=next((r.get('code') for r in readiness if r['state']=='UNRESOLVED'),None)
  return {
   'schema':PLAN_SCHEMA,
   'package_id':doc['package_id'],'version':doc['version'],'source_ref':doc.get('source_ref'),

@@ -395,3 +395,25 @@ class ServerPlanPredecessorSwitch(unittest.TestCase):
   self.assertLess(self.events.index(('stop','xiio-old.service')),self.events.index(('start','xiio-test.service')))
   self.assertEqual(self.events[-1],('start','xiio-old.service'))
   self.assertEqual(self.units,{'xiio-old.service':'active','xiio-test.service':'inactive'})
+
+
+class ServerPlanRequiredSettingsFiles(unittest.TestCase):
+ """A unit's required EnvironmentFile is unresolved unless the approved runtime pins its
+ owner input; an existing file from an earlier generation never counts."""
+ def setUp(self):
+  ServerProfileTests.setUp(self)
+  p=patch.object(server_profile,'_port_listening',return_value=False);p.start();self.addCleanup(p.stop)
+  m=json.loads((self.root/'manifest.json').read_text());e=m['payload'][0]
+  unit=b'[Service]\nEnvironmentFile=%h/.config/xi-io/t/runtime.env\nEnvironmentFile=-%h/.config/xi-io/t/optional.env\nExecStart=/usr/bin/true\n'
+  (self.root/e['source']).write_bytes(unit);e['sha256']=hashlib.sha256(unit).hexdigest();e['size']=len(unit)
+  (self.root/'manifest.json').write_text(json.dumps(m))
+ def test_existing_settings_file_without_pinned_input_is_unresolved(self):
+  f=self.home/'.config/xi-io/t/runtime.env';f.parent.mkdir(parents=True);f.write_text('OLD=1\n')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,_approved(self.root,{'produced_by_install':True}))
+  self.assertEqual(p['first_red'],'SERVER_RUNTIME_CONFIG_UNRESOLVED:xi-io/t/runtime.env')
+  self.assertNotIn('runtime_config:xi-io/t/optional.env',[r['requirement'] for r in p['readiness']])
+ def test_pinned_input_still_withheld_until_materialization_is_wired(self):
+  i=Path(self.tmp.name)/'input.json';i.write_text('{}')
+  rt={**_approved(self.root,{'produced_by_install':True}),'runtime_config':[{'destination':'xi-io/t/runtime.env','input':str(i),'sha256':hashlib.sha256(b'{}').hexdigest()}]}
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,rt)
+  self.assertEqual(p['first_red'],'SERVER_RUNTIME_CONFIG_APPLY_UNSUPPORTED:xi-io/t/runtime.env')
