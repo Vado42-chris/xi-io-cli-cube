@@ -99,7 +99,52 @@ def _application_root(manifest,approved_runtime):
  if p.is_symlink() or not p.is_dir():return None,'SERVER_APPLICATION_ROOT_UNRESOLVED'
  return p,None
 
-def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None):
+def _registration_paths(unit,home,app_root):
+ return Path(home)/'.config/systemd/user'/unit, Path(app_root)/'systemd/user'/unit
+
+def _registration_row(sid,unit,home,app_root):
+ # SAM_LAW service bridge: the versioned unit stays on the application root and one
+ # registration link is created in the user's unit directory at install.
+ link,target=_registration_paths(unit,home,app_root)
+ if link.is_symlink():
+  state=('VERIFIED',None,'present') if os.readlink(link)==str(target) else ('UNRESOLVED','SERVER_UNIT_REGISTRATION_OCCUPIED:'+sid,'other_link')
+ elif link.exists(): state=('UNRESOLVED','SERVER_UNIT_REGISTRATION_OCCUPIED:'+sid,'file')
+ else: state=('VERIFIED',None,'create_link')
+ row={'requirement':'service_registration:'+sid,'state':state[0],'detail':{'unit':unit,'link':str(link),'target':str(target),'action':state[2]}}
+ if state[1]: row['code']=state[1]
+ return row
+
+def _port_listening(port):
+ import socket
+ if not port: return False
+ try:
+  with socket.create_connection(('127.0.0.1',port),timeout=1): return True
+ except OSError: return False
+
+def _predecessors(approved_runtime,sid=None):
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ rows=rt.get('predecessors') or []
+ return [r for r in rows if isinstance(r,dict) and (sid is None or r.get('service_id')==sid)]
+
+def _predecessor_rows(sid,probe,approved_runtime):
+ # A service may replace a predecessor unit serving the same probe port. Install stops it
+ # before start and restores it on any failure; an occupied port with no declared
+ # predecessor is unresolved, never discovered at start time.
+ out=[];preds=_predecessors(approved_runtime,sid)
+ for pr in preds:
+  unit=pr.get('unit')
+  if not isinstance(unit,str) or not service_profile.UNIT.fullmatch(unit):
+   out.append({'requirement':'predecessor:'+sid,'state':'UNRESOLVED','code':'SERVER_PREDECESSOR_UNIT_INVALID:'+sid});continue
+  seen=service_profile.observe_user_unit(unit)
+  if seen.get('observed') is not True:
+   out.append({'requirement':'predecessor:'+unit,'state':'UNRESOLVED','code':'SERVER_PREDECESSOR_NOT_OBSERVED:'+unit,'detail':seen});continue
+  out.append({'requirement':'predecessor:'+unit,'state':'VERIFIED','detail':{'service_id':sid,'unit':unit,'active_state':seen['active_state'],
+              'action':'stop_before_start_restore_on_failure'}})
+ if not preds and _port_listening(_port(probe)):
+  out.append({'requirement':'probe_port:'+sid,'state':'UNRESOLVED','code':'SERVER_PROBE_PORT_OCCUPIED:'+sid,'detail':{'port':_port(probe)}})
+ return out
+
+def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None,home=None,app_root=None):
  # 9.5 accounting. Each requirement is VERIFIED, NOT_APPLICABLE (with reason) or
  # UNRESOLVED; a runtime check is PLANNED until the apply run records it. Verified
  # file progress never implies Ready: an unresolved service profile or runtime
@@ -128,12 +173,9 @@ def _readiness(doc,plan,approved_runtime,manifest=None,app_code=None):
    continue
   rows.append({'requirement':'service_profile:'+sid,'state':'VERIFIED',
                'detail':{'declared_probe_port':_port(declared),'approved_probe_port':_port(ap),'unit':svc['unit']}})
-  if manifest is not None and _unit_scope(manifest,svc['unit'])=='application':
-   # SAM_LAW service bridge: the versioned unit stays on the application root and one
-   # registration link is created at install. This adapter does not perform that
-   # registration yet, so the requirement stays unresolved rather than assumed.
-   rows.append({'requirement':'service_registration:'+sid,'state':'UNRESOLVED','code':'SERVER_UNIT_REGISTRATION_UNSUPPORTED:'+sid,
-                'detail':{'unit':svc['unit'],'unit_scope':'application'}})
+  if manifest is not None and _unit_scope(manifest,svc['unit'])=='application' and not app_code:
+   rows.append(_registration_row(sid,svc['unit'],home,app_root))
+  rows.extend(_predecessor_rows(sid,ap,approved_runtime))
  # The binding counts only when the persisted receipt reopens through the canonical
  # verifier now (Installer #33): a receipt-shaped object is not a persisted receipt.
  b=rt.get('runtime_binding')
@@ -172,7 +214,7 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
  roots=_roots(home)
  app_root,app_code=_application_root(manifest,approved_runtime)
  plan=[] if app_code else [x.__dict__ for x in plan_install(manifest,pkg['root'],roots,app_root)]
- readiness,first_red=_readiness(doc,plan,approved_runtime,manifest,app_code)
+ readiness,first_red=_readiness(doc,plan,approved_runtime,manifest,app_code,home,app_root)
  return {
   'schema':PLAN_SCHEMA,
   'package_id':doc['package_id'],'version':doc['version'],'source_ref':doc.get('source_ref'),
@@ -359,12 +401,27 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
  live=_prepare_loaded_server_package(pkg,home,permissions,approved_runtime)
  if live!=reviewed_plan: raise ValueError('SERVER_PACKAGE_PLAN_CHANGED_SINCE_REVIEW')
  services=_reviewed_services(live,permissions)
- apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home),application_root=_application_root(pkg['manifest'],approved_runtime)[0])
- started=[]
+ app_root=_application_root(pkg['manifest'],approved_runtime)[0]
+ apply_install(pkg['manifest'],pkg['root'],Path(receipt_path),_roots(home),application_root=app_root)
+ started=[];linked=[];stopped_predecessors=[]
  try:
   _bound_installer_receipt(live,receipt_path)
+  for r in live['readiness']:
+   d=r.get('detail') or {}
+   if r['requirement'].startswith('service_registration:') and d.get('action')=='create_link':
+    link=Path(d['link']);link.parent.mkdir(parents=True,exist_ok=True)
+    os.symlink(d['target'],link);linked.append(link)
+    if os.readlink(link)!=d['target']: raise ValueError('SERVER_UNIT_REGISTRATION_READBACK_FAILED')
   r=service_profile._run(['systemctl','--user','daemon-reload'])
   if r.returncode!=0: raise ValueError('SYSTEMD_USER_DAEMON_RELOAD_FAILED')
+  for pr in _predecessors(approved_runtime):
+   permission_profile.require_capability(permissions,'stop_services',pr['service_id'])
+   before=service_profile.observe_user_unit(pr['unit'])
+   stopped_predecessors.append({**pr,'before':before})
+   if before['active_state']=='active':
+    r=service_profile._run(['systemctl','--user','stop',pr['unit']])
+    if r.returncode!=0 or service_profile.observe_user_unit(pr['unit'])['active_state']=='active':
+     raise ValueError('SERVER_PREDECESSOR_STOP_FAILED:'+pr['unit'])
   for row in services:
    sid=row['service_id'];unit=row['unit']
    permission_profile.require_capability(permissions,'start_services',sid)
@@ -384,13 +441,29 @@ def apply_server_package(package_root,home,permissions,reviewed_plan,receipt_pat
           'package_id':live['package_id'],'package_sha256':live['package_sha256'],
           'installer_identity':live['installer_identity'],
           'permission_digest':permissions['permission_digest'],'services':started,
+          'registered_links':[str(x) for x in linked],'stopped_predecessors':stopped_predecessors,
           'installer_receipt':str(receipt_path),'effect_authorized':True}
  except Exception:
   try:
    _rollback_with_readback(home,permissions,live,started,receipt_path)
+   _restore_registration_and_predecessors(linked,stopped_predecessors,permissions)
   except Exception as rb:
    raise ValueError('SERVER_PACKAGE_APPLY_FAILED_ROLLBACK_UNCERTAIN') from rb
   raise
+
+def _restore_registration_and_predecessors(linked,stopped_predecessors,permissions):
+ for link in linked:
+  if link.is_symlink(): link.unlink()
+ if linked:
+  r=service_profile._run(['systemctl','--user','daemon-reload'])
+  if r.returncode!=0: raise ValueError('SYSTEMD_USER_DAEMON_RELOAD_FAILED')
+ for pr in stopped_predecessors:
+  if pr['before']['active_state']!='active': continue
+  permission_profile.require_capability(permissions,'start_services',pr['service_id'])
+  r=service_profile._run(['systemctl','--user','start',pr['unit']])
+  if r.returncode!=0: raise ValueError('SERVER_PREDECESSOR_RESTORE_FAILED:'+pr['unit'])
+  if service_profile.observe_user_unit(pr['unit'])['active_state']!='active':
+   raise ValueError('SERVER_PREDECESSOR_RESTORE_READBACK_FAILED:'+pr['unit'])
 
 def rollback_server_package(home,permissions,reviewed_plan,receipt_path,approved):
  if approved is not True: raise ValueError('EXPLICIT_SERVER_ROLLBACK_APPROVAL_REQUIRED')

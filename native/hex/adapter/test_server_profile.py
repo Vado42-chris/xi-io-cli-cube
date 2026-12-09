@@ -269,7 +269,9 @@ if __name__=='__main__':unittest.main()
 
 
 class ServerPlanWithholdsUnresolvedRuntime(unittest.TestCase):
- setUp=ServerProfileTests.setUp
+ def setUp(self):
+  ServerProfileTests.setUp(self)
+  p=patch.object(server_profile,'_port_listening',return_value=False);p.start();self.addCleanup(p.stop)
  """9.5 regression: verified files never make a server plan Ready while its service
  profile or runtime binding is unresolved; the approval path enforces it before any write."""
  def _set_probe(self,url):
@@ -334,7 +336,9 @@ class ServerPlanWithholdsUnresolvedRuntime(unittest.TestCase):
 class ServerPlanApplicationRootUnits(unittest.TestCase):
  """A unit shipped on the managed application root loads, but the plan stays withheld
  until the application root is supplied and the unit's registration can be performed."""
- setUp=ServerProfileTests.setUp
+ def setUp(self):
+  ServerProfileTests.setUp(self)
+  p=patch.object(server_profile,'_port_listening',return_value=False);p.start();self.addCleanup(p.stop)
  def _to_application_scope(self):
   m=json.loads((self.root/'manifest.json').read_text())
   m['payload'][0]['destination_scope']='application';m['payload'][0]['destination']='systemd/user/xiio-test.service'
@@ -343,13 +347,51 @@ class ServerPlanApplicationRootUnits(unittest.TestCase):
   self._to_application_scope()
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,_approved(self.root))
   self.assertEqual(p['first_red'],'SERVER_APPLICATION_ROOT_UNRESOLVED');self.assertEqual(p['file_plan'],[])
- def test_application_root_unit_registration_is_unresolved_not_assumed(self):
+ def test_application_root_unit_registration_verified_only_when_link_target_free(self):
   self._to_application_scope();app=Path(self.tmp.name)/'approot';app.mkdir()
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**_approved(self.root),'application_root':str(app)})
   states={r['requirement']:(r['state'],r.get('code')) for r in p['readiness']}
   self.assertEqual(states['payload_files'][0],'VERIFIED')
-  self.assertEqual(states['service_registration:api-glass-private'],('UNRESOLVED','SERVER_UNIT_REGISTRATION_UNSUPPORTED:api-glass-private'))
+  self.assertEqual(states['service_registration:api-glass-private'],('VERIFIED',None))
+  (self.home/'.config/systemd/user').mkdir(parents=True,exist_ok=True)
+  (self.home/'.config/systemd/user/xiio-test.service').write_text('[Unit]\n')
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**_approved(self.root),'application_root':str(app)})
   self.assertIs(p['install_ready'],False)
-  with self.assertRaisesRegex(ValueError,'SERVER_INSTALL_WITHHELD:SERVER_UNIT_REGISTRATION_UNSUPPORTED'):
+  self.assertEqual(p['first_red'],'SERVER_UNIT_REGISTRATION_OCCUPIED:api-glass-private')
+  with self.assertRaisesRegex(ValueError,'SERVER_INSTALL_WITHHELD:SERVER_UNIT_REGISTRATION_OCCUPIED'):
    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,{**_approved(self.root),'application_root':str(app)})
   self.assertEqual(list(app.iterdir()),[])
+
+
+class ServerPlanPredecessorSwitch(unittest.TestCase):
+ """A service replacing a predecessor on the same port: an occupied port with no declared
+ predecessor is unresolved; a declared predecessor is stopped before start and restored
+ (active readback) when the new service fails."""
+ def setUp(self):
+  ServerProfileTests.setUp(self)
+  self.units={'xiio-old.service':'active','xiio-test.service':'inactive'};self.events=[]
+ def _run(self,args):
+  from types import SimpleNamespace as N
+  if args[:3]==['systemctl','--user','show']:
+   st=self.units.get(args[3],'inactive')
+   return N(returncode=0,stdout='LoadState=loaded\nActiveState=%s\nSubState=x\n'%st,stderr='')
+  if args[:3]==['systemctl','--user','stop']:self.events.append(('stop',args[3]));self.units[args[3]]='inactive'
+  elif args[:3]==['systemctl','--user','start']:self.events.append(('start',args[3]));self.units[args[3]]='active'
+  else:self.events.append(tuple(args[2:3]))
+  return N(returncode=0,stdout='',stderr='')
+ def _rt(self,**k):return {**_approved(self.root,{'produced_by_install':True}),**k}
+ def test_occupied_port_without_predecessor_is_unresolved(self):
+  with patch.object(server_profile,'_port_listening',return_value=True),patch.object(server_profile.service_profile,'_run',side_effect=self._run):
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self._rt())
+  self.assertTrue(p['first_red'].startswith('SERVER_PROBE_PORT_OCCUPIED'))
+ def test_predecessor_stopped_then_restored_when_new_service_probe_fails(self):
+  rt=self._rt(predecessors=[{'service_id':'api-glass-private','unit':'xiio-old.service'}])
+  with patch.object(server_profile,'_port_listening',return_value=True),patch.object(server_profile.service_profile,'_run',side_effect=self._run),\
+       patch.object(server_profile,'_probe',return_value={'state':'FAIL','status':None}):
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,rt)
+   self.assertIsNone(p['first_red']);self.assertIs(p['install_ready'],True)
+   with self.assertRaisesRegex(ValueError,'SERVER_SERVICE_PROBE_FAILED'):
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,rt)
+  self.assertLess(self.events.index(('stop','xiio-old.service')),self.events.index(('start','xiio-test.service')))
+  self.assertEqual(self.events[-1],('start','xiio-old.service'))
+  self.assertEqual(self.units,{'xiio-old.service':'active','xiio-test.service':'inactive'})
