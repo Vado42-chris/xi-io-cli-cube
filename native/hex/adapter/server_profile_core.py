@@ -169,11 +169,26 @@ def _load_runtime_config_input(pin,rel):
    return None,'SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH:'+rel
  try: doc=json.loads(ip.read_text(encoding='utf-8'))
  except (ValueError,UnicodeError): return None,'SERVER_RUNTIME_CONFIG_INPUT_INVALID:'+rel
- env=doc.get('environment') if isinstance(doc,dict) else None
- if doc.get('destination')!=rel or not isinstance(env,dict) or not env or not all(isinstance(v,str) and v for v in env.values()):
+ # Either a wrapped input {destination, environment} or the owner compiler's flat
+ # verified bindings object (KEY -> value), whose destination is the pin's.
+ if isinstance(doc,dict) and 'environment' in doc:
+  env=doc.get('environment')
+  if doc.get('destination')!=rel: return None,'SERVER_RUNTIME_CONFIG_INPUT_INVALID:'+rel
+ else: env=doc
+ if not isinstance(env,dict) or not env or not all(isinstance(k,str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,95}',k) and isinstance(v,str) and v for k,v in env.items()):
   return None,'SERVER_RUNTIME_CONFIG_INPUT_INVALID:'+rel
  if not isinstance(pin.get('grants'),list): return None,'SERVER_RUNTIME_CONFIG_GRANTS_REQUIRED:'+rel
- return {'environment':env,'runtime_profile':pp,'grants':[str(g) for g in pin['grants']]},None
+ # The Installer loads the profile (release-lock generation when it declares one) and
+ # compiles consent at 9.5 too, so a profile or grant the Installer refuses is red here.
+ from xiio_installer.runtime_profile import load_runtime_profile, compile_user_consent
+ rg=pin.get('release_generation')
+ try:
+  profile=load_runtime_profile(pp,release_generation=str(rg) if rg else None)
+  consent=compile_user_consent(profile,grants=[str(g) for g in pin['grants']])
+ except Exception as exc:
+  return None,'SERVER_RUNTIME_CONFIG_PROFILE_REFUSED:'+rel+':'+str(exc).split(':')[0][:80]
+ if 'SERVER_CONFIG_UPDATE' not in set(consent['permissions']): return None,'SERVER_RUNTIME_CONFIG_GRANT_MISSING:'+rel
+ return {'environment':env,'runtime_profile':pp,'profile':profile,'grants':[str(g) for g in pin['grants']]},None
 
 def _units_loading_file(path):
  # Loaded user units whose EnvironmentFile list names this exact path (read-only).
@@ -584,7 +599,7 @@ def _write_runtime_config(live,approved_runtime,home,written):
   else:
    loaded,code=_load_runtime_config_input(pins.get(rel) or {},rel)
    if code: raise ValueError(code)
-   materialize_runtime_config(load_runtime_profile(loaded['runtime_profile']),bindings=loaded['environment'],destination=rel,
+   materialize_runtime_config(loaded['profile'],bindings=loaded['environment'],destination=rel,
                               grants=loaded['grants'],xdg_config_home=Path(home)/'.config')
   rec['after_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
 

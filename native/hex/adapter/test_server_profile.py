@@ -497,3 +497,18 @@ class ServerPlanReplacesPinnedUnusedBridgeFile(unittest.TestCase):
    with self.assertRaises(ValueError):
     server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,self._rt(self.sha))
   self.assertEqual(self.f.read_bytes(),self.old)
+
+
+class ServerPlanAcceptsOwnerCompilerFlatOutput(unittest.TestCase):
+ """The owner compiler emits a flat KEY->value object; it is accepted as the input, values never echoed."""
+ def setUp(self):ServerPlanRequiredSettingsFiles.setUp(self)
+ def test_flat_compiler_output_is_accepted(self):
+  pin=ServerPlanRequiredSettingsFiles._profile_and_input(self,{'XIIO_A':'/data/a'})
+  Path(pin['input']).write_text(json.dumps({'XIIO_A':'/data/a'}));pin['sha256']=hashlib.sha256(Path(pin['input']).read_bytes()).hexdigest()
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**_approved(self.root,{'produced_by_install':True}),'runtime_config':[pin]})
+  self.assertIsNone(p['first_red']);self.assertNotIn('/data/a',json.dumps(p))
+ def test_flat_output_with_invalid_key_refuses(self):
+  pin=ServerPlanRequiredSettingsFiles._profile_and_input(self,{'XIIO_A':'/data/a'})
+  Path(pin['input']).write_text(json.dumps({'bad key':'x'}));pin['sha256']=hashlib.sha256(Path(pin['input']).read_bytes()).hexdigest()
+  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,{**_approved(self.root,{'produced_by_install':True}),'runtime_config':[pin]})
+  self.assertTrue(p['first_red'].startswith('SERVER_RUNTIME_CONFIG_INPUT_INVALID'))
