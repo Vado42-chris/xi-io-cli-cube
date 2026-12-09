@@ -61,6 +61,7 @@ class RuntimeProfile:
     optional_permissions:tuple[str,...]
     update_policy_default:str
     raw:dict[str,Any]
+    configuration:tuple=()
 
 def _text(v:Any,label:str)->str:
     s=str(v or "").strip()
@@ -191,7 +192,9 @@ def load_runtime_profile(path:Path,release_generation:str|None=None)->RuntimePro
             raise RuntimeProfileError("DEPENDENCY_SERVICE_GENERATION_UNDECLARED:"+dep.dependency_id)
         if service.declared_generation!=dep.accepted_generation:
             raise RuntimeProfileError("DEPENDENCY_SERVICE_GENERATION_MISMATCH:"+dep.dependency_id)
-    return RuntimeProfile(profile_id,generation,product_id,tuple(services),tuple(dependencies),defaults,optional,policy,raw)
+    from .runtime_configuration import parse_configuration
+    configuration=parse_configuration(raw.get('configuration'))
+    return RuntimeProfile(profile_id,generation,product_id,tuple(services),tuple(dependencies),defaults,optional,policy,raw,configuration)
 
 def compile_user_consent(profile:RuntimeProfile,*,grants:list[str],update_policy:str|None=None,principal_ref:str="local-user")->dict[str,Any]:
     requested=set(_permissions(grants,"GRANT"))
