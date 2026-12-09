@@ -17,7 +17,8 @@
     "native:stage": "node scripts/native-package.mjs stage",
     "native:check": "node scripts/native-package.mjs check",
     "native:build": "node scripts/native-package.mjs build",
-    "flatpak:build": "bash scripts/build-flatpak.sh"
+    "flatpak:build": "bash scripts/build-flatpak.sh",
+    "test:devforge-runbook": "node --test tests/devforge-install-runbook.test.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
