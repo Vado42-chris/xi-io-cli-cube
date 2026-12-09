@@ -460,3 +460,40 @@ class ServerPlanApplicationRootBridgeFile(unittest.TestCase):
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
   row=[r for r in p['readiness'] if r['requirement']=='runtime_config:xi-io/t/application-root.env'][0]
   self.assertEqual((row['state'],row['detail']['action']),('VERIFIED','create_bridge'))
+
+
+class ServerPlanReplacesPinnedUnusedBridgeFile(unittest.TestCase):
+ """A different existing bridge file is replaced only when approval pins its exact bytes and
+ no loaded unit uses it; rollback restores those exact bytes."""
+ def setUp(self):
+  ServerPlanApplicationRootBridgeFile.setUp(self)
+  self.f=self.home/'.config/xi-io/t/application-root.env';self.f.parent.mkdir(parents=True,exist_ok=True)
+  self.old=b'XIIO_APP_ROOT=/old/root\n';self.f.write_bytes(self.old)
+  self.sha=hashlib.sha256(self.old).hexdigest()
+ def _run(self,users):
+  from types import SimpleNamespace as N
+  def run(a):
+   if a[:4]==['systemctl','--user','show','*']:
+    out=''.join('Id=%s\nEnvironmentFiles=%s (ignore_errors=no)\n'%(u,self.f) for u in users)
+    return N(returncode=0,stdout=out,stderr='')
+   return N(returncode=0,stdout='LoadState=loaded\nActiveState=inactive\nSubState=dead\n',stderr='')
+  return run
+ def _rt(self,pin):
+  return {**self.rt,'application_root_env':{**self.rt['application_root_env'],'replace_existing_sha256':pin}}
+ def test_unpinned_or_in_use_stays_unresolved(self):
+  with patch.object(server_profile.service_profile,'_run',side_effect=self._run([])):
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self._rt('0'*64))
+  self.assertTrue(p['first_red'].startswith('SERVER_APPLICATION_ROOT_ENV_CONFLICT'))
+  with patch.object(server_profile.service_profile,'_run',side_effect=self._run(['xiio-other.service'])):
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self._rt(self.sha))
+  self.assertTrue(p['first_red'].startswith('SERVER_APPLICATION_ROOT_ENV_IN_USE'))
+  self.assertEqual(self.f.read_bytes(),self.old)
+ def test_pinned_unused_file_is_replaced_then_exact_bytes_restored_on_failure(self):
+  with patch.object(server_profile.service_profile,'_run',side_effect=self._run([])):
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self._rt(self.sha))
+   self.assertIsNone(p['first_red'])
+   row=[r for r in p['readiness'] if r['requirement'].endswith('application-root.env')][0]
+   self.assertEqual((row['detail']['action'],row['detail']['rollback']),('replace_bridge','restore_exact_existing_bytes'))
+   with self.assertRaises(ValueError):
+    server_profile.apply_server_package(self.root,self.home,self.permissions,p,self.home/'r.json',True,self._rt(self.sha))
+  self.assertEqual(self.f.read_bytes(),self.old)

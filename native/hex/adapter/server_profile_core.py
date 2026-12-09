@@ -175,6 +175,16 @@ def _load_runtime_config_input(pin,rel):
  if not isinstance(pin.get('grants'),list): return None,'SERVER_RUNTIME_CONFIG_GRANTS_REQUIRED:'+rel
  return {'environment':env,'runtime_profile':pp,'grants':[str(g) for g in pin['grants']]},None
 
+def _units_loading_file(path):
+ # Loaded user units whose EnvironmentFile list names this exact path (read-only).
+ r=service_profile._run(['systemctl','--user','show','*','-p','Id','-p','EnvironmentFiles'])
+ if r.returncode!=0: return ['UNOBSERVABLE']
+ users=[];unit=None
+ for line in r.stdout.splitlines():
+  if line.startswith('Id='): unit=line[3:]
+  elif line.startswith('EnvironmentFiles=') and str(path) in line.split('=',1)[1].split(): users.append(unit)
+ return sorted(set(u for u in users if u))
+
 def _runtime_config_rows(doc,manifest,root,home,approved_runtime,app_root=None):
  # Each required settings file of the registered unit must be produced by this install:
  # the application-root bridge file (one line naming the application root; a different
@@ -207,8 +217,19 @@ def _runtime_config_rows(doc,manifest,root,home,approved_runtime,app_root=None):
      if cur==line: rows.append({'requirement':req,'state':'VERIFIED','detail':{'action':'present','key':bridge['key']}})
      else:
       other=[l.split('=',1)[1] for l in cur.splitlines() if l.startswith(bridge['key']+'=')]
-      rows.append({'requirement':req,'state':'UNRESOLVED','code':'SERVER_APPLICATION_ROOT_ENV_CONFLICT:'+rel,
-                   'detail':{'existing_root':other[0] if len(other)==1 else None,'expected_root':str(app_root)}})
+      existing_sha=hashlib.sha256(path.read_bytes()).hexdigest()
+      users=_units_loading_file(path)
+      detail={'existing_root':other[0] if len(other)==1 else None,'expected_root':str(app_root),
+              'existing_sha256':existing_sha,'loaded_by_units':users}
+      # Replacing a different existing bridge file is a managed step only when the
+      # approval pins its exact bytes and no loaded unit uses it; rollback restores
+      # those exact bytes. Otherwise it is a conflict and is never overwritten.
+      if bridge.get('replace_existing_sha256')==existing_sha and not users:
+       rows.append({'requirement':req,'state':'VERIFIED','detail':{**detail,'action':'replace_bridge','key':bridge['key'],'path':str(path),
+                    'line_sha256':hashlib.sha256(line.encode()).hexdigest(),'rollback':'restore_exact_existing_bytes'}})
+      else:
+       code='SERVER_APPLICATION_ROOT_ENV_IN_USE:'+rel if users else 'SERVER_APPLICATION_ROOT_ENV_CONFLICT:'+rel
+       rows.append({'requirement':req,'state':'UNRESOLVED','code':code,'detail':detail})
      continue
     rows.append({'requirement':req,'state':'VERIFIED','detail':{'action':'create_bridge','key':bridge['key'],'path':str(path),'line_sha256':hashlib.sha256(line.encode()).hexdigest()}})
     continue
@@ -549,12 +570,14 @@ def _write_runtime_config(live,approved_runtime,home,written):
  bridge=_app_root_env(rt);app_root=rt.get('application_root')
  for r in live['readiness']:
   d=r.get('detail') or {}
-  if not r['requirement'].startswith('runtime_config:') or d.get('action') not in ('create_bridge','materialize'): continue
+  if not r['requirement'].startswith('runtime_config:') or d.get('action') not in ('create_bridge','replace_bridge','materialize'): continue
   rel=r['requirement'].split(':',1)[1];path=Path(home)/'.config'/rel
   before=path.read_bytes() if path.is_file() and not path.is_symlink() else None
   rec={'path':path,'before':before,'after_sha256':None};written.append(rec)
-  if d['action']=='create_bridge':
-   if before is not None: raise ValueError('SERVER_APPLICATION_ROOT_ENV_APPEARED:'+rel)
+  if d['action'] in ('create_bridge','replace_bridge'):
+   if d['action']=='create_bridge' and before is not None: raise ValueError('SERVER_APPLICATION_ROOT_ENV_APPEARED:'+rel)
+   if d['action']=='replace_bridge' and (before is None or hashlib.sha256(before).hexdigest()!=d['existing_sha256']):
+    raise ValueError('SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW:'+rel)
    data=('%s=%s\n'%(bridge['key'],app_root)).encode()
    if hashlib.sha256(data).hexdigest()!=d['line_sha256']: raise ValueError('SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW')
    _write_private_bytes(path,data)
