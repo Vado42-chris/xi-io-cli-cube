@@ -317,3 +317,50 @@ class ServerProductApiBindingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerProductApiFromPinnedOwnerDescriptor(unittest.TestCase):
+    """A manifest without embedded product-API metadata binds only through the owner's
+    pinned dependency descriptor; refs come from the packaged declaration."""
+    setUp = ServerProductApiBindingTests.setUp
+    context = ServerProductApiBindingTests.context
+
+    def _strip_manifest_and_write_descriptor(self):
+        m = json.loads((self.root / "manifest.json").read_text())
+        exports = m.pop("runtime_exports"); m.pop("product_api_binding"); dep = m.pop("dependency_id")
+        (self.root / "manifest.json").write_text(json.dumps(m))
+        d = {"schema": "xiio.installer-dependency-descriptor/v1", "product_id": m["product_id"], "dependency_id": dep,
+             "owner_repo": m["owner_repo"], "accepted_generation": m["accepted_generation"], "runtime_exports": exports}
+        path = Path(self.tmp.name) / "owner.descriptor.json"
+        path.write_text(json.dumps(d))
+        return {"path": str(path), "sha256": digest(path.read_bytes())}
+
+    def test_without_pinned_descriptor_metadata_is_still_required(self):
+        self._strip_manifest_and_write_descriptor()
+        with self.context(FakeFrameworkProductApiReader()):
+            with self.assertRaisesRegex(ValueError, "SERVER_PRODUCT_API_BINDING_METADATA_REQUIRED"):
+                server_profile.prepare_server_package(self.root, self.home, self.permissions,
+                                                      approved_runtime=_approved(self.root, {'produced_by_install': True}))
+
+    def test_pinned_descriptor_supplies_identity_and_declaration_supplies_refs(self):
+        pin = self._strip_manifest_and_write_descriptor()
+        with self.context(FakeFrameworkProductApiReader()):
+            plan = server_profile.prepare_server_package(
+                self.root, self.home, self.permissions,
+                approved_runtime={**_approved(self.root, {'produced_by_install': True}), "dependency_descriptor": pin})
+        b = plan["product_api_binding"]
+        self.assertEqual((b["state"], b["dependency_id"], b["declaration_ref"]),
+                         ("SOURCE_DECLARATION_VERIFIED", "fixture-server-runtime", "declaration:fixture-server"))
+
+    def test_descriptor_pin_or_identity_mismatch_refuses(self):
+        pin = self._strip_manifest_and_write_descriptor()
+        rt = _approved(self.root, {'produced_by_install': True})
+        with self.context(FakeFrameworkProductApiReader()):
+            with self.assertRaisesRegex(ValueError, "SERVER_OWNER_DESCRIPTOR_PIN_MISMATCH"):
+                server_profile.prepare_server_package(self.root, self.home, self.permissions,
+                                                      approved_runtime={**rt, "dependency_descriptor": {**pin, "sha256": "0" * 64}})
+            d = json.loads(Path(pin["path"]).read_text()); d["accepted_generation"] = "c" * 40
+            Path(pin["path"]).write_text(json.dumps(d))
+            with self.assertRaisesRegex(ValueError, "SERVER_OWNER_DESCRIPTOR_IDENTITY_MISMATCH"):
+                server_profile.prepare_server_package(self.root, self.home, self.permissions,
+                                                      approved_runtime={**rt, "dependency_descriptor": {**pin, "sha256": digest(Path(pin["path"]).read_bytes())}})

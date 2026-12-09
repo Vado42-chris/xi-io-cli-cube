@@ -15,6 +15,7 @@ if _CORE_PATH.is_symlink() or not _CORE_PATH.is_file():
 exec(compile(_CORE_PATH.read_bytes(), str(_CORE_PATH), "exec"), globals(), globals())
 
 import contextvars
+import hashlib
 import re
 from contextlib import contextmanager
 
@@ -99,9 +100,67 @@ def bind_product_api_context(reader, framework_export):
         _PRODUCT_API_CONTEXT.reset(token)
 
 
-def _product_api_metadata(manifest):
+def _pinned_owner_descriptor(manifest, root, approved_runtime):
+    """Owner dependency descriptor, pinned by sha256 in the approved runtime.
+
+    Supplies dependency identity and runtime exports for a package whose manifest
+    predates embedded product-API metadata. The five declaration refs come from the
+    owner's own packaged declaration (verified again by the Framework compiler);
+    nothing is inferred from names or rebuilt.
+    """
+    rt = approved_runtime if isinstance(approved_runtime, dict) else {}
+    pin = rt.get("dependency_descriptor")
+    if not isinstance(pin, dict) or set(pin) != {"path", "sha256"}:
+        raise ValueError("SERVER_PRODUCT_API_BINDING_METADATA_REQUIRED")
+    path = Path(str(pin.get("path") or ""))
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("SERVER_OWNER_DESCRIPTOR_PATH_INVALID")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin.get("sha256"):
+        raise ValueError("SERVER_OWNER_DESCRIPTOR_PIN_MISMATCH")
+    try:
+        descriptor = json.loads(data)
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("SERVER_OWNER_DESCRIPTOR_JSON_INVALID") from exc
+    raw = manifest.raw
+    if (not isinstance(descriptor, dict)
+            or descriptor.get("schema") != "xiio.installer-dependency-descriptor/v1"
+            or descriptor.get("product_id") != manifest.product_id
+            or descriptor.get("owner_repo") != raw.get("owner_repo")
+            or descriptor.get("accepted_generation") != raw.get("accepted_generation")):
+        raise ValueError("SERVER_OWNER_DESCRIPTOR_IDENTITY_MISMATCH")
+    exports = descriptor.get("runtime_exports")
+    spec = exports.get(PRODUCT_API_EXPORT) if isinstance(exports, dict) else None
+    if not isinstance(spec, dict):
+        raise ValueError("SERVER_PRODUCT_API_RUNTIME_EXPORT_REQUIRED")
+    matches = [e for e in manifest.entries
+               if e.destination_scope == spec.get("destination_scope") and e.destination == spec.get("destination")]
+    if len(matches) != 1:
+        raise ValueError("SERVER_PRODUCT_API_RUNTIME_EXPORT_NOT_IN_PAYLOAD")
+    try:
+        declaration = json.loads(_read(root / matches[0].source))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("SERVER_PRODUCT_API_DECLARATION_JSON_INVALID") from exc
+    refs = ["declaration_ref", "declaration_generation", "product_ref", "api_ref", "runtime_ref"]
+    if not isinstance(declaration, dict) or any(not isinstance(declaration.get(k), str) for k in refs):
+        raise ValueError("SERVER_PRODUCT_API_DECLARATION_REFS_REQUIRED")
+    return {
+        "schema": PRODUCT_API_BINDING_SCHEMA,
+        **{k: declaration[k] for k in refs},
+        "dependency_id": descriptor.get("dependency_id"),
+        "owner_repo": descriptor["owner_repo"],
+        "accepted_generation": descriptor["accepted_generation"],
+        "export_name": PRODUCT_API_EXPORT,
+    }, exports, descriptor
+
+
+def _product_api_metadata(manifest, root=None, approved_runtime=None):
     raw = manifest.raw
     metadata = raw.get("product_api_binding")
+    if metadata is None and "runtime_exports" not in raw and root is not None:
+        metadata, exports, _ = _pinned_owner_descriptor(manifest, root, approved_runtime)
+        raw = {**raw, "dependency_id": metadata["dependency_id"], "product_api_binding": metadata,
+               "runtime_exports": exports}
     required = {
         "schema", "declaration_ref", "declaration_generation", "product_ref",
         "api_ref", "runtime_ref", "dependency_id", "owner_repo",
@@ -162,10 +221,10 @@ def _validated_compiled_declaration(compiled, metadata):
     return compiled
 
 
-def _source_product_api_binding(pkg, context):
+def _source_product_api_binding(pkg, context, approved_runtime=None):
     if context is None:
         raise ValueError("SERVER_PRODUCT_API_FRAMEWORK_CONTEXT_REQUIRED")
-    metadata, entry = _product_api_metadata(pkg["manifest"])
+    metadata, entry = _product_api_metadata(pkg["manifest"], pkg["root"], approved_runtime)
     source = pkg["root"] / entry.source
     try:
         declaration = json.loads(_read(source))
@@ -272,12 +331,15 @@ def _write_private_json(path, value, *, replace=False):
     return reopened
 
 
-def _persist_dependency_binding(pkg, home, core_plan, install_receipt_path, binding_path):
+def _persist_dependency_binding(pkg, home, core_plan, install_receipt_path, binding_path, approved_runtime=None):
     install_receipt = _bound_installer_receipt(core_plan, install_receipt_path)
+    descriptor = None
+    if "product_api_binding" not in pkg["manifest"].raw and "runtime_exports" not in pkg["manifest"].raw:
+        descriptor = _pinned_owner_descriptor(pkg["manifest"], pkg["root"], approved_runtime)[2]
     try:
         receipt = compile_dependency_binding_receipt(
             pkg["manifest"], install_receipt, _roots(home),
-            binding_receipt_path=binding_path,
+            binding_receipt_path=binding_path, descriptor=descriptor,
         )
     except (DependencyBindingError, OSError, ValueError) as exc:
         raise ValueError("SERVER_PRODUCT_API_BINDING_COMPILE_FAILED") from exc
@@ -419,7 +481,7 @@ def prepare_server_package(package_root, home, permissions, approved_runtime=Non
     if pkg["manifest"].fixture:
         return core_plan
     context = _PRODUCT_API_CONTEXT.get()
-    binding = _source_product_api_binding(pkg, context)
+    binding = _source_product_api_binding(pkg, context, approved_runtime)
     return {
         **core_plan,
         "product_api_binding": binding,
@@ -443,7 +505,7 @@ def apply_server_package(package_root, home, permissions, reviewed_plan, receipt
         effect = _CORE_APPLY_SERVER_PACKAGE(
             package_root, home, permissions, core_review, receipt_path, approved, approved_runtime)
         applied = True
-        _persist_dependency_binding(pkg, home, reviewed_plan, receipt_path, binding_path)
+        _persist_dependency_binding(pkg, home, reviewed_plan, receipt_path, binding_path, approved_runtime)
         installed_binding = _reopen_installed_binding(
             context, reviewed_plan["product_api_binding"], binding_path)
         return {
