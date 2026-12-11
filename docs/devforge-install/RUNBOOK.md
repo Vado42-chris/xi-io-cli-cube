@@ -24,39 +24,43 @@ Status: PROPOSED canonical steps for owner acceptance. Code meanings: PROPOSED m
 The install lands only on the registered, verified DevForge cube.
 
 - **Tool:** local-ci devforge-host-guard.sh and devforge-mount-readback.sh real
+- **Module:** native/hex/adapter/install_steps/step01_devforge_target.py
 - **Passes when:** Guard PASS: topmost mount is ext4, read-write, loop-backed by the exact registered image; readback shows the systemd mount unit from fstab.
 - **Owner:** host owner
 - **Stop rule:** Any guard failure stops. Never fall back to NTFS, the OS drive or HOME.
 - **Product inputs:** registered DevForge image path; mount point
-- **Codes:** `DEVFORGE_NOT_MOUNTED`, `FSTYPE_MISMATCH`, `NOT_LOOP_BACKED`, `BACKING_MISMATCH`
+- **Codes:** `DEVFORGE_NOT_MOUNTED`, `FSTYPE_MISMATCH`, `NOT_LOOP_BACKED`, `BACKING_MISMATCH`, `SERVER_DEVFORGE_TARGET_UNDECLARED`, `SERVER_DEVFORGE_TARGET_OUTSIDE_MOUNT`, `SERVER_DEVFORGE_TARGET_NOT_MOUNTED`, `SERVER_DEVFORGE_TARGET_FSTYPE_MISMATCH`, `SERVER_DEVFORGE_TARGET_READ_ONLY`, `SERVER_DEVFORGE_TARGET_NO_INSTALL_ROOT`
 
 ### 2. Accepted pins
 
 Every product and dependency version is an accepted (merged) generation.
 
 - **Tool:** git: commit is on the owner repo main; owner descriptor pinned by sha256
+- **Module:** native/hex/adapter/install_steps/step02_accepted_pins.py
 - **Passes when:** For each pin: commit is an ancestor of owner main; descriptor sha256 recorded.
 - **Owner:** each owner repo
 - **Stop rule:** A draft PR, staged checkout or isolated binding is not an accepted pin: stop.
 - **Product inputs:** product generation; dependency generations; owner descriptors
-- **Codes:** `DESCRIPTOR_PIN_MISMATCH`, `DESCRIPTOR_STALE`
+- **Codes:** `DESCRIPTOR_PIN_MISMATCH`, `DESCRIPTOR_STALE`, `SERVER_ACCEPTED_PINS_UNDECLARED`, `SERVER_ACCEPTED_PIN_INCOMPLETE`, `SERVER_ACCEPTED_PIN_NOT_ON_ACCEPTED_REF`
 
 ### 3. Artifact
 
 The exact bytes come from the approved Publisher route and match independently.
 
 - **Tool:** Publisher download; independent sha256 of archive and manifest
+- **Module:** native/hex/adapter/install_steps/step03_artifact.py
 - **Passes when:** Downloaded archive sha256 and manifest sha256 equal the published values, computed independently.
 - **Owner:** Publisher
 - **Stop rule:** Digest mismatch stops; never override the pin or accept a mismatched archive.
 - **Product inputs:** published archive; published manifest digest
-- **Codes:** none
+- **Codes:** `SERVER_ARTIFACT_UNDECLARED`, `SERVER_ARTIFACT_MISSING`, `SERVER_ARTIFACT_DIGEST_MISMATCH`
 
 ### 4. Payload plan
 
 The Installer can place every file, and says what it would write.
 
 - **Tool:** xi-io-cli install payload <manifest> --payload <dir> --expect-sha256 <sha> [--application-root <dir> --application-mount <mount>]
+- **Module:** inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)
 - **Passes when:** DRY_RUN_PASS with the file plan count; nothing written.
 - **Owner:** CLI / Installer
 - **Stop rule:** Only the managed Installer; no direct installer scripts or hand copies.
@@ -68,6 +72,7 @@ The Installer can place every file, and says what it would write.
 Every dependency the product needs is installed and bound to an accepted generation.
 
 - **Tool:** xi-io-cli install payload, then install bind <dependency> --descriptor <file> --expect-descriptor-sha256 <sha>
+- **Module:** inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)
 - **Passes when:** Each dependency binding receipt BOUND, Installer verify readback ok; replay PASS_ALREADY_BOUND.
 - **Owner:** each dependency owner
 - **Stop rule:** A drifted or unaccepted dependency stops; fix it at its owner and reinstall an accepted generation.
@@ -79,17 +84,19 @@ Every dependency the product needs is installed and bound to an accepted generat
 The product itself is bound to its runtime with its exports.
 
 - **Tool:** xi-io-cli install bind <product> --descriptor <owner descriptor> --expect-descriptor-sha256 <sha>
+- **Module:** native/hex/adapter/install_steps/step06_product_binding.py
 - **Passes when:** Product binding receipt BOUND; exports re-hashed.
 - **Owner:** CLI / product owner
 - **Stop rule:** Binding refused stops.
 - **Product inputs:** owner descriptor
-- **Codes:** `DESCRIPTOR_PIN_MISMATCH`, `DESCRIPTOR_STALE`, `INSTALLED_MANIFEST_CHANGED`
+- **Codes:** `DESCRIPTOR_PIN_MISMATCH`, `DESCRIPTOR_STALE`, `INSTALLED_MANIFEST_CHANGED`, `SERVER_PRODUCT_BINDING_UNDECLARED`, `SERVER_PRODUCT_BINDING_UNVERIFIED`
 
 ### 7. Settings
 
 Every setting comes from an owner-approved source and compiles against verified receipts.
 
 - **Tool:** product owner compiler (e.g. SAM_LAW compile-runtime-config-input.mjs) with the dependency receipt root
+- **Module:** inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)
 - **Passes when:** VERIFIED_RUNTIME_CONFIG_INPUT; selected profile path equals the declared path; output pinned by sha256 with its profile, release generation and grants.
 - **Owner:** product owner + data owners
 - **Stop rule:** Test or rehearsal paths are never install values. An old settings file never counts. Never read another service's private settings to fill values.
@@ -101,6 +108,7 @@ Every setting comes from an owner-approved source and compiles against verified 
 The service, its port, its registration and anything it replaces are all accounted for.
 
 - **Tool:** HEX server plan (server_profile.prepare_server_package)
+- **Module:** inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)
 - **Passes when:** Readiness rows VERIFIED: service_profile, service_registration, predecessor (if any), runtime_config for every required settings file.
 - **Owner:** HEX
 - **Stop rule:** Reserved ports are never used. An occupied port needs a named predecessor. An existing settings file is replaced only when its exact bytes are pinned and no loaded unit uses it.
@@ -112,17 +120,19 @@ The service, its port, its registration and anything it replaces are all account
 Every store the product opens is bound to the approved provider for that data.
 
 - **Tool:** Product startup check (its required-store list) read against the approved topology
+- **Module:** native/hex/adapter/install_steps/step09_data_authority.py
 - **Passes when:** Each required store is the approved provider binding, or NOT_APPLICABLE with a reason.
 - **Owner:** data owners (DataForge, Ward, Identity) + product owner
 - **Stop rule:** If the product requires a local database where the approved topology routes that data elsewhere, stop: no placeholder store, no second authoritative store, no protected database opened.
 - **Product inputs:** approved topology; approved store bindings
-- **Codes:** none
+- **Codes:** `SERVER_DATA_AUTHORITY_UNDECLARED`, `SERVER_DATA_AUTHORITY_STORE_INCOMPLETE`, `SERVER_DATA_AUTHORITY_LOCAL_STORE_FORBIDDEN`, `SERVER_DATA_AUTHORITY_BINDING_MISSING`
 
 ### 10. Runtime check and rollback
 
 What proves it is running, and how it is undone, are planned before approval.
 
 - **Tool:** HEX server plan (runtime_check row) + Installer rollback
+- **Module:** inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)
 - **Passes when:** runtime_check PLANNED with health probe, generation readback and product-specific proof; rollback proven in isolation.
 - **Owner:** HEX / Installer
 - **Stop rule:** A planned check counts as planned, not passed.
@@ -198,12 +208,28 @@ Those two codes are urgent: the old service may not be running. (`SERVER_PREDECE
 | `PROFILE_RELEASE_GENERATION_REQUIRED` | Installer (xi-io_installer) | The settings profile takes its version from the release lock, and none was given. | Nothing was changed. | Give the release generation in the settings pin. |
 | `SAMLAW_DEPENDENCY_RECEIPT_VERIFY_FAILED` | SAM_LAW (product compiler) | The settings compiler could not verify one of the product's dependencies. | No settings were produced. | Fix the dependency named after the code. |
 | `SAMLAW_SELECTED_PROFILE_OUTPUT_MISMATCH` | SAM_LAW (product compiler) | The settings compiler was told to write the profile somewhere other than the declared path. | No settings were produced. | Use the declared profile path. |
+| `SERVER_ACCEPTED_PINS_UNDECLARED` | HEX (xi-io-cli-cube) | The plan lists no accepted versions to pin. | Nothing was installed. | List each product and dependency version with its accepted ref. |
+| `SERVER_ACCEPTED_PIN_INCOMPLETE` | HEX (xi-io-cli-cube) | A pinned version is missing its repository, commit or accepted ref. | Nothing was installed. | Complete the pin. |
+| `SERVER_ACCEPTED_PIN_NOT_ON_ACCEPTED_REF` | HEX (xi-io-cli-cube) | A pinned version is not part of its owner's accepted (merged) history. | Nothing was installed. | Wait for the owner to accept it, or pin an accepted version. |
 | `SERVER_APPLICATION_ROOT_ENV_APPEARED` | HEX (xi-io-cli-cube) | A settings file appeared after the plan was reviewed. | The install was undone before anything else changed. | Review the plan again. |
 | `SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW` | HEX (xi-io-cli-cube) | The application-root settings file changed after review. | The install was undone. | Review the plan again with its current contents. |
 | `SERVER_APPLICATION_ROOT_ENV_CONFLICT` | HEX (xi-io-cli-cube) | An existing settings file points to a different install, and it hasn't been approved for replacement. | Install is withheld at 9.5; nothing was written. | Approve replacing it by its exact fingerprint, or leave it. |
 | `SERVER_APPLICATION_ROOT_ENV_IN_USE` | HEX (xi-io-cli-cube) | A running service still uses the existing settings file. | Install is withheld at 9.5; nothing was written. | That service must stop using it first. |
 | `SERVER_APPLICATION_ROOT_ENV_UNTRUSTED` | HEX (xi-io-cli-cube) | The settings file location is a link or not a regular file. | Install is withheld at 9.5; nothing was written. | The owner must check that location. |
 | `SERVER_APPLICATION_ROOT_UNRESOLVED` | HEX (xi-io-cli-cube) | The folder the app is installed into wasn't given or doesn't exist. | Install is withheld at 9.5; nothing was written. | Supply the approved install folder. |
+| `SERVER_ARTIFACT_DIGEST_MISMATCH` | HEX (xi-io-cli-cube) | The downloaded package does not match its published digest. | Nothing was installed. The package is not trusted. | Download again; never override the digest. |
+| `SERVER_ARTIFACT_MISSING` | HEX (xi-io-cli-cube) | The downloaded package file is not there. | Nothing was installed. | Download it again through Publisher. |
+| `SERVER_ARTIFACT_UNDECLARED` | HEX (xi-io-cli-cube) | The plan does not name the downloaded package and its published digest. | Nothing was installed. | Give the package path and its published sha256. |
+| `SERVER_DATA_AUTHORITY_BINDING_MISSING` | HEX (xi-io-cli-cube) | A data store has an approved provider but no binding to it. | Nothing was installed. | Bind the store to its approved provider. |
+| `SERVER_DATA_AUTHORITY_LOCAL_STORE_FORBIDDEN` | HEX (xi-io-cli-cube) | The product needs a local database for data whose approved home is elsewhere. | Nothing was installed. No placeholder database was made. | Change the product to use the approved provider, or get the owner's decision. |
+| `SERVER_DATA_AUTHORITY_STORE_INCOMPLETE` | HEX (xi-io-cli-cube) | A data store is missing what it needs or its approved provider. | Nothing was installed. | Complete the store entry. |
+| `SERVER_DATA_AUTHORITY_UNDECLARED` | HEX (xi-io-cli-cube) | The plan does not list the data stores the product opens. | Nothing was installed. | List each store with what it needs and its approved provider. |
+| `SERVER_DEVFORGE_TARGET_FSTYPE_MISMATCH` | HEX (xi-io-cli-cube) | The install location is not on the expected ext4 filesystem. | Nothing was installed. | Use the registered ext4 DevForge; NTFS and OS-drive fallbacks are refused. |
+| `SERVER_DEVFORGE_TARGET_NOT_MOUNTED` | HEX (xi-io-cli-cube) | The DevForge mount is not mounted at the install location. | Nothing was installed. | Mount the registered DevForge image, then plan again. |
+| `SERVER_DEVFORGE_TARGET_NO_INSTALL_ROOT` | HEX (xi-io-cli-cube) | The plan has no install location to check against DevForge. | Nothing was installed. | Give the plan its install root. |
+| `SERVER_DEVFORGE_TARGET_OUTSIDE_MOUNT` | HEX (xi-io-cli-cube) | The install location is outside the registered DevForge mount. | Nothing was installed. | Install under the DevForge mount only. |
+| `SERVER_DEVFORGE_TARGET_READ_ONLY` | HEX (xi-io-cli-cube) | The DevForge mount is read-only. | Nothing was installed. | Remount it read-write, then plan again. |
+| `SERVER_DEVFORGE_TARGET_UNDECLARED` | HEX (xi-io-cli-cube) | The plan does not say which DevForge mount to install into. | Nothing was installed. | Name the registered DevForge mount. |
 | `SERVER_INSTALL_WITHHELD` | HEX (xi-io-cli-cube) | Install can't run: a requirement is still unresolved. | Nothing was written. | Resolve the requirement named next to it, then review again. |
 | `SERVER_OWNER_DESCRIPTOR_IDENTITY_MISMATCH` | HEX (xi-io-cli-cube) | The owner's dependency description is for a different product or version. | Install is withheld at 9.5; nothing was written. | Use the description for this exact version. |
 | `SERVER_OWNER_DESCRIPTOR_JSON_INVALID` | HEX (xi-io-cli-cube) | The owner's dependency description can't be read. | Install is withheld at 9.5; nothing was written. | Get a valid description from the owner. |
@@ -221,6 +247,8 @@ Those two codes are urgent: the old service may not be running. (`SERVER_PREDECE
 | `SERVER_PRODUCT_API_DECLARATION_REFS_REQUIRED` | HEX (xi-io-cli-cube) | The product's API declaration is missing required names. | Install is withheld at 9.5; nothing was written. | The owner must complete the declaration. |
 | `SERVER_PRODUCT_API_RUNTIME_EXPORT_NOT_IN_PAYLOAD` | HEX (xi-io-cli-cube) | The API declaration the package points to isn't actually in the package. | Install is withheld at 9.5; nothing was written. | The package must include it. |
 | `SERVER_PRODUCT_API_RUNTIME_EXPORT_REQUIRED` | HEX (xi-io-cli-cube) | No product API declaration is listed for this package. | Install is withheld at 9.5; nothing was written. | The owner must list it. |
+| `SERVER_PRODUCT_BINDING_UNDECLARED` | HEX (xi-io-cli-cube) | The plan does not name the product's binding receipt. | Nothing was installed. | Bind the product with the managed CLI and give its receipt. |
+| `SERVER_PRODUCT_BINDING_UNVERIFIED` | HEX (xi-io-cli-cube) | The product's binding receipt did not verify now. | Nothing was installed. | Rebind the product from an accepted generation. |
 | `SERVER_RUNTIME_BINDING_UNRESOLVED` | HEX (xi-io-cli-cube) | The package hasn't been linked to its runtime yet. | Install is withheld at 9.5; nothing was written. | Bind it with the managed install command. |
 | `SERVER_RUNTIME_BINDING_UNVERIFIED` | HEX (xi-io-cli-cube) | The runtime link exists but doesn't check out. | Install is withheld at 9.5; nothing was written. | Rebind it with the managed install command. |
 | `SERVER_RUNTIME_CONFIG_GRANTS_REQUIRED` | HEX (xi-io-cli-cube) | No permissions were listed for writing the service settings. | Install is withheld at 9.5; nothing was written. | List the settings permission. |
@@ -234,6 +262,10 @@ Those two codes are urgent: the old service may not be running. (`SERVER_PREDECE
 | `SERVER_SERVICE_PORT_RESERVED` | HEX (xi-io-cli-cube) | The service would use a port that's reserved for something else. | Install is withheld at 9.5; nothing was written. | Approve a different port. |
 | `SERVER_SERVICE_PROFILE_MISMATCH` | HEX (xi-io-cli-cube) | The approved service doesn't match the package's service. | Install is withheld at 9.5; nothing was written. | Correct the approved service profile. |
 | `SERVER_SERVICE_PROFILE_UNRESOLVED` | HEX (xi-io-cli-cube) | No approved service profile exists yet (for example which port it uses). | Install is withheld at 9.5; nothing was written. | Approve the service profile. |
+| `SERVER_STEP_CHECK_FAILED` | HEX (xi-io-cli-cube) | The check for an install step stopped with an error. | Nothing was installed. | Fix the step input or the check; a failed check never counts as passed. |
+| `SERVER_STEP_INPUT_MISSING` | HEX (xi-io-cli-cube) | An install step has no input and no stated reason why it does not apply. | Nothing was installed. | Give the step its input, or say why it does not apply. |
+| `SERVER_STEP_MODULE_UNDEFINED` | HEX (xi-io-cli-cube) | HEX was asked to run an install step that has no module. | Nothing was installed. | Add the module for that step to the step registry. |
+| `SERVER_STEP_NOT_ACCOUNTED` | HEX (xi-io-cli-cube) | No check accounted for one of the ten install steps. | Nothing was installed. | Add the check for that step before approval. |
 | `SERVER_UNIT_REGISTRATION_OCCUPIED` | HEX (xi-io-cli-cube) | Something else is already registered under the service's name. | Install is withheld at 9.5; nothing was written. | The owner must check that entry first. |
 | `SERVER_UNIT_REGISTRATION_READBACK_FAILED` | HEX (xi-io-cli-cube) | The service registration didn't read back as written. | The install was undone. | Check the user's service folder and retry. |
 | `SYSTEMD_USER_DAEMON_RELOAD_FAILED` | HEX (xi-io-cli-cube) | The service manager failed to reload its list of services. | The install is undone where possible. | Check the user service manager. |

@@ -46,7 +46,9 @@ test('every code the runbook names has a plain meaning', () => {
 });
 
 test('every refusal code HEX server plan emits is registered with a meaning', () => {
-  const sources = ['native/hex/adapter/server_profile_core.py', 'native/hex/adapter/server_profile_binding.py'];
+  const stepDir = 'native/hex/adapter/install_steps/';
+  const sources = ['native/hex/adapter/server_profile_core.py', 'native/hex/adapter/server_profile_binding.py',
+    ...fs.readdirSync(new URL(stepDir, root)).filter((f) => f.endsWith('.py')).map((f) => stepDir + f)];
   const emitted = new Set();
   for (const s of sources) {
     for (const m of read(s).matchAll(/['"]((?:SERVER|SYSTEMD)_[A-Z0-9_]+)/g)) emitted.add(m[1]);

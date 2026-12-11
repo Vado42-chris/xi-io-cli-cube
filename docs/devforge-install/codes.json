@@ -200,6 +200,27 @@
    "what_next": "Use the declared profile path."
   },
   {
+   "code": "SERVER_ACCEPTED_PINS_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan lists no accepted versions to pin.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "List each product and dependency version with its accepted ref."
+  },
+  {
+   "code": "SERVER_ACCEPTED_PIN_INCOMPLETE",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A pinned version is missing its repository, commit or accepted ref.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Complete the pin."
+  },
+  {
+   "code": "SERVER_ACCEPTED_PIN_NOT_ON_ACCEPTED_REF",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A pinned version is not part of its owner's accepted (merged) history.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Wait for the owner to accept it, or pin an accepted version."
+  },
+  {
    "code": "SERVER_APPLICATION_ROOT_ENV_APPEARED",
    "owner": "HEX (xi-io-cli-cube)",
    "what_happened": "A settings file appeared after the plan was reviewed.",
@@ -240,6 +261,97 @@
    "what_happened": "The folder the app is installed into wasn't given or doesn't exist.",
    "what_changed": "Install is withheld at 9.5; nothing was written.",
    "what_next": "Supply the approved install folder."
+  },
+  {
+   "code": "SERVER_ARTIFACT_DIGEST_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The downloaded package does not match its published digest.",
+   "what_changed": "Nothing was installed. The package is not trusted.",
+   "what_next": "Download again; never override the digest."
+  },
+  {
+   "code": "SERVER_ARTIFACT_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The downloaded package file is not there.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Download it again through Publisher."
+  },
+  {
+   "code": "SERVER_ARTIFACT_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not name the downloaded package and its published digest.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the package path and its published sha256."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_BINDING_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A data store has an approved provider but no binding to it.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Bind the store to its approved provider."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_LOCAL_STORE_FORBIDDEN",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product needs a local database for data whose approved home is elsewhere.",
+   "what_changed": "Nothing was installed. No placeholder database was made.",
+   "what_next": "Change the product to use the approved provider, or get the owner's decision."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_STORE_INCOMPLETE",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A data store is missing what it needs or its approved provider.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Complete the store entry."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not list the data stores the product opens.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "List each store with what it needs and its approved provider."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_FSTYPE_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The install location is not on the expected ext4 filesystem.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Use the registered ext4 DevForge; NTFS and OS-drive fallbacks are refused."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_NOT_MOUNTED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The DevForge mount is not mounted at the install location.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Mount the registered DevForge image, then plan again."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_NO_INSTALL_ROOT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan has no install location to check against DevForge.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the plan its install root."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_OUTSIDE_MOUNT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The install location is outside the registered DevForge mount.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Install under the DevForge mount only."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_READ_ONLY",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The DevForge mount is read-only.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Remount it read-write, then plan again."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not say which DevForge mount to install into.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Name the registered DevForge mount."
   },
   {
    "code": "SERVER_INSTALL_WITHHELD",
@@ -361,6 +473,20 @@
    "what_next": "The owner must list it."
   },
   {
+   "code": "SERVER_PRODUCT_BINDING_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not name the product's binding receipt.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Bind the product with the managed CLI and give its receipt."
+  },
+  {
+   "code": "SERVER_PRODUCT_BINDING_UNVERIFIED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product's binding receipt did not verify now.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Rebind the product from an accepted generation."
+  },
+  {
    "code": "SERVER_RUNTIME_BINDING_UNRESOLVED",
    "owner": "HEX (xi-io-cli-cube)",
    "what_happened": "The package hasn't been linked to its runtime yet.",
@@ -450,6 +576,34 @@
    "what_happened": "No approved service profile exists yet (for example which port it uses).",
    "what_changed": "Install is withheld at 9.5; nothing was written.",
    "what_next": "Approve the service profile."
+  },
+  {
+   "code": "SERVER_STEP_CHECK_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The check for an install step stopped with an error.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Fix the step input or the check; a failed check never counts as passed."
+  },
+  {
+   "code": "SERVER_STEP_INPUT_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "An install step has no input and no stated reason why it does not apply.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the step its input, or say why it does not apply."
+  },
+  {
+   "code": "SERVER_STEP_MODULE_UNDEFINED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "HEX was asked to run an install step that has no module.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Add the module for that step to the step registry."
+  },
+  {
+   "code": "SERVER_STEP_NOT_ACCOUNTED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "No check accounted for one of the ten install steps.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Add the check for that step before approval."
   },
   {
    "code": "SERVER_UNIT_REGISTRATION_OCCUPIED",

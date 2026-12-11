@@ -37,6 +37,7 @@ for (const s of steps.plan) {
   out.push(s.purpose);
   out.push('');
   out.push(`- **Tool:** ${s.tool}`);
+  out.push(`- **Module:** ${s.module}`);
   out.push(`- **Passes when:** ${s.pass_receipt}`);
   out.push(`- **Owner:** ${s.owner}`);
   out.push(`- **Stop rule:** ${s.stop_rule}`);
