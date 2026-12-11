@@ -1,0 +1,637 @@
+{
+ "schema": "xiio.hex.devforge-install-codes/v1",
+ "status": "PROPOSED meanings; Lexicon/Rosetta owner adopts (Lexicon resolved 0 of these on 2026-12-09)",
+ "rule": "Every user-visible code has one meaning: what happened, what changed or is unknown, what happens next. Show the meaning; keep the code in details.",
+ "codes": [
+  {
+   "code": "ARG_REQUIRED",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "A required input was not given to the command.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Rerun the command with that input."
+  },
+  {
+   "code": "BACKING_MISMATCH",
+   "owner": "DevForge guard (local-ci)",
+   "what_happened": "DevForge is mounted from a different image than the registered one.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Remount the registered image."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_BLOB_CHANGED_DURING_READ",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The stored file changed while it was being read, so the read can't be trusted.",
+   "what_changed": "Nothing was changed; the read was discarded.",
+   "what_next": "Retry the read; if it repeats, the store is being written by something else."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_BYTE_LENGTH_MISMATCH",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The stored file's size doesn't match its record.",
+   "what_changed": "Nothing was changed; the file was not returned.",
+   "what_next": "The store needs checking before this file is used."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_LEGACY_RECLAIM_REQUIRES_MIGRATION",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "A lock from an older version is in the way and can't be cleared automatically.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "The lock folder needs a one-time migration offline."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_LOCK_OWNER_UNVERIFIED",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "A file is locked, and it can't be proven who holds the lock.",
+   "what_changed": "Nothing was changed; the lock was left in place.",
+   "what_next": "Wait for the holder, or have the owner clear it after checking."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_LOCK_RELEASE_OWNER_MISMATCH",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "This process tried to release a lock it no longer owns.",
+   "what_changed": "The lock was left as it is.",
+   "what_next": "Treat the result of this write as unknown and re-check it."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_LOCK_TIMEOUT",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "Another process held the file lock for too long.",
+   "what_changed": "Nothing was written.",
+   "what_next": "Retry later; the other process is still working or still alive."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_LOCK_UNIDENTIFIED",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "Something that isn't a valid lock is sitting where the lock goes.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "The owner must look at it before anything is removed."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_MAX_BYTES_INVALID",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The file size limit given is not a valid number.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Rerun with a valid limit."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_RECLAIM_ANCHOR_UNTRUSTED",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The safety file used to clear stale locks looks tampered with.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "The owner must check the lock folder."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_RECLAIM_LOCK_FAILED",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "Clearing a stale lock couldn't be done safely.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Retry; if it repeats, check the lock folder."
+  },
+  {
+   "code": "BINS_LOCAL_FILE_RECOVERY_RUNTIME_UNBOUND",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "Stale-lock recovery isn't available on this system.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Recovery needs Linux with the flock tool."
+  },
+  {
+   "code": "DEPENDENCY_RECEIPT_EXPORT_READBACK_MISMATCH",
+   "owner": "Installer (xi-io_installer)",
+   "what_happened": "A dependency's installed files differ from what its receipt records.",
+   "what_changed": "Nothing was changed; the dependency is not trusted.",
+   "what_next": "Reinstall the dependency from an accepted generation."
+  },
+  {
+   "code": "DESCRIPTOR_PIN_MISMATCH",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "The dependency description doesn't match the fingerprint you approved.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Use the approved description, or approve the new one."
+  },
+  {
+   "code": "DESCRIPTOR_STALE",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "The dependency description names a different owner or version than what's installed.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Use the description that matches the installed version."
+  },
+  {
+   "code": "DESTINATION_BINDING_MISSING_TENANT",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The storage destination doesn't say which tenant it belongs to.",
+   "what_changed": "Nothing was stored.",
+   "what_next": "The destination must be registered with its tenant."
+  },
+  {
+   "code": "DESTINATION_BINDING_SCOPE_MISMATCH",
+   "owner": "BINS (xi-io_bins)",
+   "what_happened": "The storage destination belongs to a different matter, kind or tenant than requested.",
+   "what_changed": "Nothing was stored.",
+   "what_next": "Use the destination registered for this matter and tenant."
+  },
+  {
+   "code": "DEVFORGE_NOT_MOUNTED",
+   "owner": "DevForge guard (local-ci)",
+   "what_happened": "The DevForge cube is not mounted.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Mount the registered DevForge image, then rerun the guard."
+  },
+  {
+   "code": "DRY_RUN_PASS",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "The install was reviewed and would succeed; nothing was written.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Apply only with the approval for this exact plan."
+  },
+  {
+   "code": "FSTYPE_MISMATCH",
+   "owner": "DevForge guard (local-ci)",
+   "what_happened": "The DevForge mount is not the registered ext4 filesystem.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Use the registered ext4 image; NTFS or OS-drive fallbacks are refused."
+  },
+  {
+   "code": "INSTALLED_MANIFEST_CHANGED",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "The installed files no longer match the manifest that was installed.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Reinstall or roll back before binding."
+  },
+  {
+   "code": "INSTALLER_UNMANAGED",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "The Installer found is not the managed, packaged one.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Install the managed Installer package first."
+  },
+  {
+   "code": "NOT_LOOP_BACKED",
+   "owner": "DevForge guard (local-ci)",
+   "what_happened": "DevForge is not mounted from its registered image file.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Remount from the registered image."
+  },
+  {
+   "code": "PASS_ALREADY_BOUND",
+   "owner": "CLI (xi-io-cli)",
+   "what_happened": "This was already set up exactly this way.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "No action needed."
+  },
+  {
+   "code": "PROFILE_RELEASE_GENERATION_REQUIRED",
+   "owner": "Installer (xi-io_installer)",
+   "what_happened": "The settings profile takes its version from the release lock, and none was given.",
+   "what_changed": "Nothing was changed.",
+   "what_next": "Give the release generation in the settings pin."
+  },
+  {
+   "code": "SAMLAW_DEPENDENCY_RECEIPT_VERIFY_FAILED",
+   "owner": "SAM_LAW (product compiler)",
+   "what_happened": "The settings compiler could not verify one of the product's dependencies.",
+   "what_changed": "No settings were produced.",
+   "what_next": "Fix the dependency named after the code."
+  },
+  {
+   "code": "SAMLAW_SELECTED_PROFILE_OUTPUT_MISMATCH",
+   "owner": "SAM_LAW (product compiler)",
+   "what_happened": "The settings compiler was told to write the profile somewhere other than the declared path.",
+   "what_changed": "No settings were produced.",
+   "what_next": "Use the declared profile path."
+  },
+  {
+   "code": "SERVER_ACCEPTED_PINS_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan lists no accepted versions to pin.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "List each product and dependency version with its accepted ref."
+  },
+  {
+   "code": "SERVER_ACCEPTED_PIN_INCOMPLETE",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A pinned version is missing its repository, commit or accepted ref.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Complete the pin."
+  },
+  {
+   "code": "SERVER_ACCEPTED_PIN_NOT_ON_ACCEPTED_REF",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A pinned version is not part of its owner's accepted (merged) history.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Wait for the owner to accept it, or pin an accepted version."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_ENV_APPEARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A settings file appeared after the plan was reviewed.",
+   "what_changed": "The install was undone before anything else changed.",
+   "what_next": "Review the plan again."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The application-root settings file changed after review.",
+   "what_changed": "The install was undone.",
+   "what_next": "Review the plan again with its current contents."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_ENV_CONFLICT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "An existing settings file points to a different install, and it hasn't been approved for replacement.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Approve replacing it by its exact fingerprint, or leave it."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_ENV_IN_USE",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A running service still uses the existing settings file.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "That service must stop using it first."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_ENV_UNTRUSTED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The settings file location is a link or not a regular file.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The owner must check that location."
+  },
+  {
+   "code": "SERVER_APPLICATION_ROOT_UNRESOLVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The folder the app is installed into wasn't given or doesn't exist.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Supply the approved install folder."
+  },
+  {
+   "code": "SERVER_ARTIFACT_DIGEST_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The downloaded package does not match its published digest.",
+   "what_changed": "Nothing was installed. The package is not trusted.",
+   "what_next": "Download again; never override the digest."
+  },
+  {
+   "code": "SERVER_ARTIFACT_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The downloaded package file is not there.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Download it again through Publisher."
+  },
+  {
+   "code": "SERVER_ARTIFACT_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not name the downloaded package and its published digest.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the package path and its published sha256."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_BINDING_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A data store has an approved provider but no binding to it.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Bind the store to its approved provider."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_LOCAL_STORE_FORBIDDEN",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product needs a local database for data whose approved home is elsewhere.",
+   "what_changed": "Nothing was installed. No placeholder database was made.",
+   "what_next": "Change the product to use the approved provider, or get the owner's decision."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_STORE_INCOMPLETE",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A data store is missing what it needs or its approved provider.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Complete the store entry."
+  },
+  {
+   "code": "SERVER_DATA_AUTHORITY_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not list the data stores the product opens.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "List each store with what it needs and its approved provider."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_FSTYPE_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The install location is not on the expected ext4 filesystem.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Use the registered ext4 DevForge; NTFS and OS-drive fallbacks are refused."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_NOT_MOUNTED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The DevForge mount is not mounted at the install location.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Mount the registered DevForge image, then plan again."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_NO_INSTALL_ROOT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan has no install location to check against DevForge.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the plan its install root."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_OUTSIDE_MOUNT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The install location is outside the registered DevForge mount.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Install under the DevForge mount only."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_READ_ONLY",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The DevForge mount is read-only.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Remount it read-write, then plan again."
+  },
+  {
+   "code": "SERVER_DEVFORGE_TARGET_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not say which DevForge mount to install into.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Name the registered DevForge mount."
+  },
+  {
+   "code": "SERVER_INSTALL_WITHHELD",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "Install can't run: a requirement is still unresolved.",
+   "what_changed": "Nothing was written.",
+   "what_next": "Resolve the requirement named next to it, then review again."
+  },
+  {
+   "code": "SERVER_OWNER_DESCRIPTOR_IDENTITY_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The owner's dependency description is for a different product or version.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Use the description for this exact version."
+  },
+  {
+   "code": "SERVER_OWNER_DESCRIPTOR_JSON_INVALID",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The owner's dependency description can't be read.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Get a valid description from the owner."
+  },
+  {
+   "code": "SERVER_OWNER_DESCRIPTOR_PATH_INVALID",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The owner's dependency description is missing or in an untrusted place.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Point to the real description file."
+  },
+  {
+   "code": "SERVER_OWNER_DESCRIPTOR_PIN_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The owner's dependency description doesn't match the approved fingerprint.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Use the approved description, or approve the new one."
+  },
+  {
+   "code": "SERVER_PAYLOAD_PLAN_REQUIRES_APPLICATION_ROOT",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "Files can't be planned until the install folder is known.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Supply the approved install folder."
+  },
+  {
+   "code": "SERVER_PREDECESSOR_NOT_OBSERVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The old service to be replaced can't be seen.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Check the service name, or that the service manager is reachable."
+  },
+  {
+   "code": "SERVER_PREDECESSOR_RESTORE_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "After a failed install, the old service could not be started again.",
+   "what_changed": "The new install was undone, but the old service is NOT running.",
+   "what_next": "Urgent: restart the old service by hand and check it."
+  },
+  {
+   "code": "SERVER_PREDECESSOR_RESTORE_READBACK_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "After a failed install, the old service was started but isn't confirmed running.",
+   "what_changed": "The new install was undone; the old service state is uncertain.",
+   "what_next": "Urgent: check the old service now."
+  },
+  {
+   "code": "SERVER_PREDECESSOR_STOP_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The old service would not stop, so the new one wasn't started.",
+   "what_changed": "The install was undone; the old service keeps running.",
+   "what_next": "Find out why the old service won't stop."
+  },
+  {
+   "code": "SERVER_PREDECESSOR_UNIT_INVALID",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The old service's name isn't valid.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Correct the service name in the approval."
+  },
+  {
+   "code": "SERVER_PROBE_PORT_OCCUPIED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "Something already answers on the new service's port, and no old service was named to replace.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Name the service that holds the port, or choose another port."
+  },
+  {
+   "code": "SERVER_PRODUCT_API_BINDING_METADATA_REQUIRED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The package doesn't say what its product API is, and no owner description was given.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Supply the owner's pinned dependency description."
+  },
+  {
+   "code": "SERVER_PRODUCT_API_DECLARATION_JSON_INVALID",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product's API declaration can't be read.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The package's declaration file needs fixing."
+  },
+  {
+   "code": "SERVER_PRODUCT_API_DECLARATION_REFS_REQUIRED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product's API declaration is missing required names.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The owner must complete the declaration."
+  },
+  {
+   "code": "SERVER_PRODUCT_API_RUNTIME_EXPORT_NOT_IN_PAYLOAD",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The API declaration the package points to isn't actually in the package.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The package must include it."
+  },
+  {
+   "code": "SERVER_PRODUCT_API_RUNTIME_EXPORT_REQUIRED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "No product API declaration is listed for this package.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The owner must list it."
+  },
+  {
+   "code": "SERVER_PRODUCT_BINDING_UNDECLARED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The plan does not name the product's binding receipt.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Bind the product with the managed CLI and give its receipt."
+  },
+  {
+   "code": "SERVER_PRODUCT_BINDING_UNVERIFIED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The product's binding receipt did not verify now.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Rebind the product from an accepted generation."
+  },
+  {
+   "code": "SERVER_RUNTIME_BINDING_UNRESOLVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The package hasn't been linked to its runtime yet.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Bind it with the managed install command."
+  },
+  {
+   "code": "SERVER_RUNTIME_BINDING_UNVERIFIED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The runtime link exists but doesn't check out.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Rebind it with the managed install command."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_GRANTS_REQUIRED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "No permissions were listed for writing the service settings.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "List the settings permission."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_GRANT_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The approval doesn't include permission to write the service settings.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Include the settings permission in the approval."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_INPUT_INVALID",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service settings input is malformed.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Recompile the settings with the owner's compiler."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service settings don't match the approved fingerprint.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Approve the current settings or restore the approved ones."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_OUTSIDE_CONFIG_HOME",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service wants a settings file outside the user's settings folder.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The package must keep settings in the settings folder."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_PROFILE_REFUSED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The Installer refused the settings profile or the permissions asked for.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Fix the profile or the permissions named."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_READBACK_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A settings file read back differently from what was written.",
+   "what_changed": "The install was undone and the previous file restored.",
+   "what_next": "Check the disk and retry."
+  },
+  {
+   "code": "SERVER_RUNTIME_CONFIG_UNRESOLVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "A settings file the service needs has no approved source. An old file doesn't count.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Supply the owner's settings input for it."
+  },
+  {
+   "code": "SERVER_SERVICE_PORT_RESERVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service would use a port that's reserved for something else.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Approve a different port."
+  },
+  {
+   "code": "SERVER_SERVICE_PROFILE_MISMATCH",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The approved service doesn't match the package's service.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Correct the approved service profile."
+  },
+  {
+   "code": "SERVER_SERVICE_PROFILE_UNRESOLVED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "No approved service profile exists yet (for example which port it uses).",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "Approve the service profile."
+  },
+  {
+   "code": "SERVER_STEP_CHECK_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The check for an install step stopped with an error.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Fix the step input or the check; a failed check never counts as passed."
+  },
+  {
+   "code": "SERVER_STEP_INPUT_MISSING",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "An install step has no input and no stated reason why it does not apply.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Give the step its input, or say why it does not apply."
+  },
+  {
+   "code": "SERVER_STEP_MODULE_UNDEFINED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "HEX was asked to run an install step that has no module.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Add the module for that step to the step registry."
+  },
+  {
+   "code": "SERVER_STEP_NOT_ACCOUNTED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "No check accounted for one of the ten install steps.",
+   "what_changed": "Nothing was installed.",
+   "what_next": "Add the check for that step before approval."
+  },
+  {
+   "code": "SERVER_UNIT_REGISTRATION_OCCUPIED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "Something else is already registered under the service's name.",
+   "what_changed": "Install is withheld at 9.5; nothing was written.",
+   "what_next": "The owner must check that entry first."
+  },
+  {
+   "code": "SERVER_UNIT_REGISTRATION_READBACK_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service registration didn't read back as written.",
+   "what_changed": "The install was undone.",
+   "what_next": "Check the user's service folder and retry."
+  },
+  {
+   "code": "SYSTEMD_USER_DAEMON_RELOAD_FAILED",
+   "owner": "HEX (xi-io-cli-cube)",
+   "what_happened": "The service manager failed to reload its list of services.",
+   "what_changed": "The install is undone where possible.",
+   "what_next": "Check the user service manager."
+  },
+  {
+   "code": "VERIFIED_RUNTIME_CONFIG_INPUT",
+   "owner": "SAM_LAW (product compiler)",
+   "what_happened": "The product's settings were compiled and every dependency verified.",
+   "what_changed": "Settings written only to the review location.",
+   "what_next": "Pin this output by its fingerprint in the 9.5 plan."
+  }
+ ]
+}

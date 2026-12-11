@@ -17,7 +17,15 @@ def _approved(root, binding=None):
     # binding source. Real installs pass the runtime owner's selected profile.
     doc = json.loads((Path(root) / 'server-package.json').read_text())
     return {'services': [{k: s.get(k) for k in ('service_id', 'unit', 'probe')} for s in doc['services']],
-            'runtime_binding': binding or {'not_applicable': 'fixture server declares no runtime dependency binding'}}
+            'runtime_binding': binding or {'not_applicable': 'fixture server declares no runtime dependency binding'},
+            'steps': FIXTURE_STEPS}
+
+# Fixtures install into a temporary home, not a DevForge cube, from a local package
+# with no published artifact, pins, product receipt or data stores. Each step says so.
+FIXTURE_STEPS = {k: {'not_applicable': 'fixture: ' + why} for k, why in (
+    ('devforge_target', 'temporary home, not a DevForge cube'), ('accepted_pins', 'local fixture package, no owner pins'),
+    ('artifact', 'package read from disk, not downloaded'), ('product_binding', 'fixture product has no binding receipt'),
+    ('data_authority', 'fixture product opens no data store'))}
 
 class ServerProfileTests(unittest.TestCase):
  def setUp(self):
