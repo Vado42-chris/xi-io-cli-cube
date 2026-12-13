@@ -1859,6 +1859,30 @@ function connectCommand(args=[]){
 }
 
 const rawArgv=process.argv.slice(2);
+if(rawArgv[0]==='product-call'){
+  // DRAFT (local). Reads owner descriptor + verified Installer binding from deployment-profile paths.
+  // The CLI plans only; Ward ALLOW is an input it checks, never a grant it creates.
+  const pc=await import('./product-tools.mjs');
+  const readJson=(name)=>{const f=process.env[name];if(!f)return {missing:true};return JSON.parse(fs.readFileSync(f,'utf8'));};
+  const emitPc=(obj,code)=>{process.stdout.write(JSON.stringify(obj)+'\n');process.exit(code);};
+  let desc=readJson('XIIO_PRODUCT_DESCRIPTORS'), binds=readJson('XIIO_INSTALLER_BINDINGS'); const ward=readJson('XIIO_WARD_DECISION');
+  if(process.env.XIIO_INSTALLER_RECEIPT){
+    // Installer-generated receipt is the binding source; its verified contract bytes are the descriptor.
+    const got=pc.receiptToDescriptorAndBinding(JSON.parse(fs.readFileSync(process.env.XIIO_INSTALLER_RECEIPT,'utf8')));
+    if(got.refused)emitPc({state:'REFUSED',reason:got.refused},3);
+    desc=[got.descriptor];binds=[got.binding];
+  } else if(desc.missing||binds.missing)emitPc({state:'REFUSED',reason:'CONFIGURATION_REQUIRED'},3);
+  const discovery=pc.discoverTools({descriptors:desc,installerBindings:binds});
+  const plan=pc.planProductCall({discovery,product:rawArgv[1],tool:rawArgv[2],wardDecision:ward.missing?undefined:ward});
+  if(plan.state!=='READY')emitPc({state:'REFUSED',reason:plan.reason},3);
+  const base=process.env.XIIO_PRODUCT_ADAPTER_BASE;
+  if(!base)emitPc({state:'NOT_DISPATCHED',reason:'ADAPTER_NOT_BOUND',authority:plan.authority},4);
+  let u;try{u=new URL(base);}catch{emitPc({state:'REFUSED',reason:'ADAPTER_BASE_INVALID'},3);}
+  if(u.protocol!=='http:'||!['127.0.0.1','localhost'].includes(u.hostname))emitPc({state:'REFUSED',reason:'ADAPTER_NOT_LOOPBACK'},3);
+  // Dispatch: exactly the route the owner descriptor declares, nothing else.
+  let resp,text;try{resp=await fetch(new URL(plan.route.path,u),{method:plan.route.method});text=await resp.text();}catch{emitPc({state:'DISPATCH_FAILED',reason:'ADAPTER_UNREACHABLE'},5);}
+  emitPc({state:resp.ok?'DISPATCHED':'DISPATCH_FAILED',status:resp.status,authority:plan.authority,body:text.slice(0,500)},resp.ok?0:5);
+}
 let pre;try{pre=parse(rawArgv);}catch(e){emit({state:'FAIL',reason:String(e.message||e)},2);process.exit(2);}
 const explicitHelp=Boolean(pre.flags.help)||['help','-h'].includes(pre.command)&&pre.positionals.length>0;
 const explicitVersion=Boolean(pre.flags.version)||['version','-v'].includes(pre.command);
