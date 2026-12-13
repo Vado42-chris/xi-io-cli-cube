@@ -6,6 +6,7 @@
 // Host, route and storage are supplied by the deployment profile, never by this module.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 
 export function descriptorDigest(descriptor){
   return 'sha256:'+createHash('sha256').update(JSON.stringify(descriptor)).digest('hex');
@@ -67,4 +68,16 @@ export function receiptToDescriptorAndBinding(receipt){
   const descriptor={product:contract.product,owner:contract.owner,tools:contract.tools};
   const binding={product:contract.product,owner:receipt.owner_repo,descriptor_digest:descriptorDigest(descriptor),verified:true,binding_ref:receipt.binding_receipt_path||receipt.binding_sha256};
   return {descriptor,binding};
+}
+
+// Runs the REAL Installer verifier (verify-dependency-binding). Owner and generation come from the
+// deployment profile; a caller-supplied JSON file is never trusted as VERIFIED.
+export function verifyInstallerBinding({installerSrc,receiptPath,dependencyId,owner,generation}){
+  if(!installerSrc||!receiptPath||!dependencyId||!owner||!generation)return {refused:'VERIFIER_INPUT_MISSING'};
+  const code='import sys;src=sys.argv[1];sys.path.insert(0,src);sys.argv=sys.argv[:1]+sys.argv[2:];from xiio_installer.cli import main;sys.exit(main(sys.argv[1:]))';
+  const r=spawnSync('python3',['-c',code,installerSrc,'verify-dependency-binding',receiptPath,dependencyId,owner,generation],{encoding:'utf8'});
+  if(r.status!==0)return {refused:'VERIFIER_REFUSED'};
+  let v;try{v=JSON.parse(r.stdout);}catch{return {refused:'VERIFIER_OUTPUT_INVALID'};}
+  if(v.state!=='VERIFIED'||v.custody_verified!==true)return {refused:'VERIFIER_NOT_VERIFIED'};
+  return {verified:v};
 }

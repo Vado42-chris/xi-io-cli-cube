@@ -1867,8 +1867,14 @@ if(rawArgv[0]==='product-call'){
   const emitPc=(obj,code)=>{process.stdout.write(JSON.stringify(obj)+'\n');process.exit(code);};
   let desc=readJson('XIIO_PRODUCT_DESCRIPTORS'), binds=readJson('XIIO_INSTALLER_BINDINGS'); const ward=readJson('XIIO_WARD_DECISION');
   if(process.env.XIIO_INSTALLER_RECEIPT){
-    // Installer-generated receipt is the binding source; its verified contract bytes are the descriptor.
-    const got=pc.receiptToDescriptorAndBinding(JSON.parse(fs.readFileSync(process.env.XIIO_INSTALLER_RECEIPT,'utf8')));
+    // The Installer verifier decides VERIFIED. Owner and generation are pinned by the deployment profile.
+    const prof=readJson('XIIO_DEPLOYMENT_PROFILE');
+    if(prof.missing)emitPc({state:'REFUSED',reason:'DEPLOYMENT_PROFILE_REQUIRED'},3);
+    const dep=prof.dependencies&&prof.dependencies['bins-runtime'];
+    if(!dep)emitPc({state:'REFUSED',reason:'PROFILE_DEPENDENCY_MISSING'},3);
+    const v=pc.verifyInstallerBinding({installerSrc:process.env.XIIO_INSTALLER_SRC,receiptPath:process.env.XIIO_INSTALLER_RECEIPT,dependencyId:'bins-runtime',owner:dep.owner_repo,generation:dep.accepted_generation});
+    if(v.refused)emitPc({state:'REFUSED',reason:v.refused},3);
+    const got=pc.receiptToDescriptorAndBinding(v.verified);
     if(got.refused)emitPc({state:'REFUSED',reason:got.refused},3);
     desc=[got.descriptor];binds=[got.binding];
   } else if(desc.missing||binds.missing)emitPc({state:'REFUSED',reason:'CONFIGURATION_REQUIRED'},3);
