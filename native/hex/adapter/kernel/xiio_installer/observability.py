@@ -67,13 +67,30 @@ def _append_private(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
-def _read_events(path: Path) -> list[dict[str, Any]]:
+def _read_journal_bytes(path: Path) -> bytes:
+    if os.name == "nt":
+        from .windows_file_custody import WindowsFileCustodyError
+        from .windows_operation_journal import read_private_journal
+        try:
+            return read_private_journal(path)
+        except WindowsFileCustodyError as exc:
+            raise ObservabilityError(str(exc)) from exc
     if path.is_symlink():
         raise ObservabilityError("journal symlink forbidden")
     if not path.is_file():
         raise ObservabilityError("operation journal not found")
+    return path.read_bytes()
+
+
+def _parse_events(body: bytes) -> list[dict[str, Any]]:
+    if os.name == "nt" and not body.endswith(b"\n"):
+        raise ObservabilityError("journal last event incomplete")
+    try:
+        lines = body.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise ObservabilityError("journal encoding invalid") from exc
     events: list[dict[str, Any]] = []
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_no, raw in enumerate(lines, start=1):
         if not raw.strip():
             continue
         try:
@@ -156,7 +173,7 @@ class OperationJournal:
         self.terminal = False
         self.previous_event_sha256: str | None = None
         if self.path.exists() or self.path.is_symlink():
-            events = _read_events(self.path)
+            events = _parse_events(_read_journal_bytes(self.path))
             _validate_events(events, self.operation_id)
             first = events[0]
             if first.get("correlation_id") != self.correlation_id:
@@ -208,7 +225,30 @@ class OperationJournal:
             "previous_event_sha256": self.previous_event_sha256,
         }
         event["event_sha256"] = sha256_bytes(json_bytes(event))
-        _append_private(self.path, json_bytes(event))
+        if os.name == "nt":
+            from .windows_file_custody import WindowsFileCustodyError
+            from .windows_operation_journal import append_private_journal
+            def check_previous(body: bytes) -> None:
+                if not self.sequence:
+                    if body:
+                        raise ObservabilityError("journal creation collision")
+                    return
+                events = _parse_events(body)
+                _validate_events(events, self.operation_id)
+                first, last = events[0], events[-1]
+                if (first["component"] != self.component or first["operation"] != self.operation
+                        or first["correlation_id"] != self.correlation_id):
+                    raise ObservabilityError("operation identity collision")
+                if (len(events) != self.sequence or last["event_sha256"] != self.previous_event_sha256
+                        or last["outcome"] in TERMINAL_OUTCOMES):
+                    raise ObservabilityError("journal append lost currentness")
+            try:
+                append_private_journal(self.path, json_bytes(event), create=not self.sequence,
+                                       validate_previous=check_previous)
+            except WindowsFileCustodyError as exc:
+                raise ObservabilityError(str(exc)) from exc
+        else:
+            _append_private(self.path, json_bytes(event))
         self.sequence += 1
         self.previous_event_sha256 = event["event_sha256"]
         self.terminal = outcome in TERMINAL_OUTCOMES
@@ -228,7 +268,8 @@ def inspect_operation(operation_id: str, *, env: dict[str, str] | None = None, r
     base = state_root(env) if root is None else Path(root)
     validate_internal_root(base)
     path = base / "operations" / f"{op_id}.jsonl"
-    events = _read_events(path)
+    body = _read_journal_bytes(path)
+    events = _parse_events(body)
     _validate_events(events, op_id)
     first, last = events[0], events[-1]
     incomplete = last["outcome"] not in TERMINAL_OUTCOMES
@@ -241,7 +282,7 @@ def inspect_operation(operation_id: str, *, env: dict[str, str] | None = None, r
         "final_state": "unknown" if incomplete else last["outcome"],
         "incomplete": incomplete,
         "event_count": len(events),
-        "journal_sha256": sha256_bytes(path.read_bytes()),
+        "journal_sha256": sha256_bytes(body),
         "event_chain_valid": True,
         "started_at": first["observed_at"],
         "finished_at": None if incomplete else last["observed_at"],

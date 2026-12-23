@@ -8,8 +8,8 @@ def git_blob(path:Path)->str:
  data=path.read_bytes();return hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()
 
 def test_latest_installer_custody_and_currentness_are_pinned():
- assert ADOPTION["kernel"]["ref"]=="798c4ccfa7c7f2f0ff7bb106f30189782a030033"
- assert ADOPTION["kernel"]["owner_pr"]==61
+ assert ADOPTION["kernel"]["ref"]=="7842c6c959278f280d1da95255f863925b4b606d"
+ assert ADOPTION["kernel"]["owner_pr"]==58
  assert ADOPTION["kernel"]["acceptance_state"]=="ACCEPTED_MAIN"
  expected=ADOPTION["kernel"]["files_unchanged_git_blob"]
  for name in ["cli.py","dependency_binding.py","runtime_profile.py","runtime_binding.py","runtime_activation.py","running_generation.py","dependency_receipt_verification.py"]:

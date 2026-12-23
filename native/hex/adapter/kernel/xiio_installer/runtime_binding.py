@@ -42,6 +42,7 @@ def runtime_binding_destination(binding_profile:dict[str,Any],env:dict[str,str]|
     return target
 
 def materialize_runtime_bindings(profile:RuntimeProfile,binding_profile:dict[str,Any],dependency_receipts:dict[str,Any],destination:Path)->dict[str,Any]:
+    if profile.platform_family!="linux": raise RuntimeBindingError("RUNTIME_PROFILE_WINDOWS_LIFECYCLE_UNBOUND")
     if binding_profile.get("product_id")!=profile.product_id: raise RuntimeBindingError("RUNTIME_BINDING_PRODUCT_MISMATCH")
     deps={d.dependency_id:d for d in profile.dependencies}
     lines=[];resolved=[]
