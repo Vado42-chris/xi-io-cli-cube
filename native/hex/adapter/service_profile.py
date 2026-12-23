@@ -6,7 +6,9 @@ never accepts arbitrary unit names, and never treats central requests as local
 effect authority.
 """
 from __future__ import annotations
-import fcntl, hashlib, json, os, re, stat, subprocess
+import hashlib, json, os, re, stat, subprocess
+if os.name != 'nt':
+ import fcntl
 from contextlib import contextmanager
 from pathlib import Path
 import permission_profile
@@ -48,6 +50,7 @@ def _trusted_directory(fd,code):
   raise ValueError(code)
 
 def _read_catalog_bytes(source_root):
+ if os.name=='nt': raise ValueError('WINDOWS_SERVICE_CATALOG_OWNER_REQUIRED')
  root=Path(source_root)
  if not root.is_absolute(): raise ValueError('SERVICE_CATALOG_ROOT_UNTRUSTED')
  flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
@@ -98,9 +101,20 @@ def _service(catalog,service_id):
  if len(matches)!=1: raise ValueError('SERVICE_ID_NOT_UNIQUE:'+str(service_id))
  return matches[0]
 
+def _user_manager_env():
+ # systemctl --user reaches the caller's own user manager only through its runtime
+ # directory. Derived from the real uid, never copied from the ambient environment.
+ env={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'}
+ runtime='/run/user/%d'%os.getuid()
+ if os.path.isdir(runtime) and os.stat(runtime).st_uid==os.getuid():
+  env['XDG_RUNTIME_DIR']=runtime
+  if os.path.exists(runtime+'/bus'): env['DBUS_SESSION_BUS_ADDRESS']='unix:path='+runtime+'/bus'
+ return env
+
 def _run(args):
+ if os.name=='nt': raise ValueError('WINDOWS_SERVICE_RUNTIME_OWNER_REQUIRED')
  return subprocess.run(args,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                       timeout=20,env={'PATH':'/usr/bin:/bin','LANG':'C','LC_ALL':'C'})
+                       timeout=20,env=_user_manager_env())
 
 def observe_user_unit(unit):
  if not isinstance(unit,str) or not UNIT.fullmatch(unit):
@@ -176,6 +190,7 @@ def _locked_current_permission_grant(permissions,permission_base,permission_plan
   os.close(root_fd)
 
 def compile_service_plan(catalog,permissions,service_ids,action,*,permission_base=None,permission_plan_id=None):
+ if os.name=='nt': raise ValueError('WINDOWS_SERVICE_RUNTIME_OWNER_REQUIRED')
  permissions,permission_grant_ref=_current_permission_grant(
   permissions,permission_base,permission_plan_id)
  document,catalog_sha256=_catalog_binding(catalog)
@@ -262,6 +277,7 @@ def _validate_apply_plan(source_root,plan,permissions,action):
  return live
 
 def apply_service_action(plan,permissions,action,approved,*,catalog_source_root=None,permission_base=None):
+ if os.name=='nt': raise ValueError('WINDOWS_SERVICE_RUNTIME_OWNER_REQUIRED')
  if action not in {'start','stop'}: raise ValueError('SERVICE_ACTION_INVALID')
  if approved is not True: raise ValueError('EXPLICIT_SERVICE_APPROVAL_REQUIRED')
  if catalog_source_root is None: raise ValueError('SERVICE_CATALOG_SOURCE_REQUIRED')

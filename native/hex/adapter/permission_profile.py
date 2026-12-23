@@ -10,7 +10,9 @@ CENTRAL_REQUEST != LOCAL_AUTHORITY
 PROFILE_GRANTED != IRREVOCABLE
 """
 from __future__ import annotations
-import fcntl, hashlib, json, os, re, secrets, stat
+import hashlib, json, os, re, secrets, stat
+if os.name != 'nt':
+ import fcntl
 from pathlib import Path
 
 SCHEMA='xiio.hex.permission-profile/v1'
@@ -173,6 +175,7 @@ def _trusted_base(fd):
   raise ValueError('PERMISSION_BASE_UNTRUSTED')
 
 def _open_permissions_root(base,create):
+ if os.name=='nt': raise ValueError('WINDOWS_PERMISSION_MUTATION_OWNER_REQUIRED')
  root=Path(base)
  if not root.is_absolute(): raise ValueError('PERMISSION_BASE_UNTRUSTED')
  flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
@@ -308,7 +311,20 @@ def save_grant(base,plan_id,profile,approved=False):
  finally: os.close(root_fd)
 
 def load_grant(base,plan_id):
- name=_plan_name(plan_id);root_fd=_open_permissions_root(base,False)
+ name=_plan_name(plan_id)
+ if os.name=='nt':
+  # Use only the packaged Installer owner, never a PATH or caller-selected import.
+  try:
+   from xiio_installer.windows_file_custody import hold_windows_private_receipt_parent, read_windows_private_receipt
+  except ImportError as exc:
+   raise ValueError('WINDOWS_PERMISSION_READ_OWNER_REQUIRED') from exc
+  root=Path(base)
+  if not root.is_absolute(): raise ValueError('PERMISSION_BASE_UNTRUSTED')
+  path=root/'permissions'/name
+  # Read while the native owner holds ancestors, without a second path reopen.
+  with hold_windows_private_receipt_parent(path,root):
+   return _validated_grant(read_windows_private_receipt(path,MAX_GRANT_BYTES),plan_id)
+ root_fd=_open_permissions_root(base,False)
  try: return _read_grant(root_fd,name,plan_id)
  finally: os.close(root_fd)
 
