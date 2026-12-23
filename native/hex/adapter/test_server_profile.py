@@ -453,9 +453,21 @@ class ServerPlanApplicationRootBridgeFile(unittest.TestCase):
            'application_root_env':{'destination':'xi-io/t/application-root.env','key':'XIIO_APP_ROOT'}}
  def test_different_existing_root_is_a_conflict_and_untouched(self):
   f=self.home/'.config/xi-io/t/application-root.env';f.parent.mkdir(parents=True);f.write_text('XIIO_APP_ROOT=/old/root\n')
-  p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
+  with patch.object(server_profile.service_profile,'_run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as manager:
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
+  manager.assert_called_once_with(['systemctl','--user','show','*','-p','Id','-p','EnvironmentFiles'])
   self.assertEqual(p['first_red'],'SERVER_APPLICATION_ROOT_ENV_CONFLICT:xi-io/t/application-root.env')
   self.assertEqual(f.read_text(),'XIIO_APP_ROOT=/old/root\n')
+ def test_unobservable_user_manager_refuses_and_leaves_existing_root_untouched(self):
+  f=self.home/'.config/xi-io/t/application-root.env';f.parent.mkdir(parents=True);f.write_text('XIIO_APP_ROOT=/old/root\n')
+  before=f.read_bytes()
+  with patch.object(server_profile.service_profile,'_run',return_value=SimpleNamespace(returncode=1,stdout='',stderr='Unavailable')) as manager:
+   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
+  manager.assert_called_once_with(['systemctl','--user','show','*','-p','Id','-p','EnvironmentFiles'])
+  self.assertEqual(p['first_red'],'SERVER_APPLICATION_ROOT_ENV_IN_USE:xi-io/t/application-root.env')
+  row=next(r for r in p['readiness'] if r['requirement']=='runtime_config:xi-io/t/application-root.env')
+  self.assertEqual(row['detail']['loaded_by_units'],['UNOBSERVABLE'])
+  self.assertEqual(f.read_bytes(),before)
  def test_absent_bridge_file_is_planned_from_application_root(self):
   p=server_profile.prepare_server_package(self.root,self.home,self.permissions,self.rt)
   row=[r for r in p['readiness'] if r['requirement']=='runtime_config:xi-io/t/application-root.env'][0]
