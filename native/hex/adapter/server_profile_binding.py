@@ -476,6 +476,8 @@ def _invalidate_binding(binding_path, source_binding):
 
 
 def prepare_server_package(package_root, home, permissions, approved_runtime=None):
+    if os.name == 'nt':
+        raise ValueError('WINDOWS_SERVER_PACKAGE_OWNER_REQUIRED')
     pkg = _CORE_LOAD_SERVER_PACKAGE(package_root)
     core_plan = _CORE_PREPARE_LOADED_SERVER_PACKAGE(pkg, home, permissions, approved_runtime)
     if pkg["manifest"].fixture:
@@ -490,6 +492,8 @@ def prepare_server_package(package_root, home, permissions, approved_runtime=Non
 
 
 def apply_server_package(package_root, home, permissions, reviewed_plan, receipt_path, approved, approved_runtime=None):
+    if os.name == 'nt':
+        raise ValueError('WINDOWS_SERVER_PACKAGE_OWNER_REQUIRED')
     pkg = _CORE_LOAD_SERVER_PACKAGE(package_root)
     if pkg["manifest"].fixture:
         return _CORE_APPLY_SERVER_PACKAGE(
@@ -527,6 +531,8 @@ def apply_server_package(package_root, home, permissions, reviewed_plan, receipt
 
 
 def rollback_server_package(home, permissions, reviewed_plan, receipt_path, approved):
+    if os.name == 'nt':
+        raise ValueError('WINDOWS_SERVER_PACKAGE_OWNER_REQUIRED')
     if "product_api_binding" not in reviewed_plan:
         return _CORE_ROLLBACK_SERVER_PACKAGE(
             home, permissions, reviewed_plan, receipt_path, approved)
