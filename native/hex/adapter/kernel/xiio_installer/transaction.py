@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -110,7 +111,68 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> list[PlanItem]:
+
+def _noop_file_observation(
+    scope: str, rel: str, roots: dict[str, Path]
+) -> tuple[str, int, tuple[Any, ...]]:
+    """Read one POSIX no-op target through its scoped, held directory/file fds."""
+    error = f"no-op destination custody changed: {scope}:{rel}"
+    def identity(s: os.stat_result) -> tuple[int, int]:
+        return s.st_dev, s.st_ino
+
+    def file_state(s: os.stat_result) -> tuple[int, ...]:
+        return (*identity(s), s.st_mode, s.st_size, s.st_nlink, s.st_mtime_ns, s.st_ctime_ns)
+
+    try:
+        root = roots[scope].resolve(strict=True)
+        dest = _dest_path(scope, rel, roots)
+        parts = dest.relative_to(root).parts
+        dflags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        with ExitStack() as held:
+            root_fd = os.open(root, dflags)
+            held.callback(os.close, root_fd)
+            root_id = identity(os.fstat(root_fd))
+            links = []
+            parent_fd = root_fd
+            for part in parts[:-1]:
+                child = os.open(part, dflags, dir_fd=parent_fd)
+                held.callback(os.close, child)
+                links.append((parent_fd, part, identity(os.fstat(child))))
+                parent_fd = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            held.callback(os.close, fd)
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise TransactionError(error)
+            checksum = hashlib.sha256()
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    checksum.update(chunk)
+            fingerprint = file_state(before)
+            if (
+                fingerprint != file_state(os.fstat(fd))
+                or fingerprint != file_state(os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False))
+                or root_id != identity(root.lstat())
+                or any(expected != identity(os.stat(part, dir_fd=parent, follow_symlinks=False))
+                       for parent, part, expected in links)
+            ):
+                raise TransactionError(error)
+            return checksum.hexdigest(), stat.S_IMODE(before.st_mode), (
+                root, root_id, tuple(row[2] for row in links), fingerprint
+            )
+    except (OSError, ValueError) as exc:
+        raise TransactionError(error) from exc
+
+
+def plan_install(
+    manifest: ProductManifest,
+    payload_root: Path,
+    env: dict[str, str] | None = None,
+    application_root: Path | None = None,
+    *,
+    verified_upgrade: bool = False,
+    _noop_observations: dict[tuple[str, str], tuple[Any, ...]] | None = None,
+) -> list[PlanItem]:
     verify_payload(manifest, payload_root)
     roots = _roots_for(env, application_root)
     plan: list[PlanItem] = []
@@ -125,8 +187,16 @@ def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, s
         exact_state = existing == entry.sha256 and existing_mode == entry.mode
         if exact_state:
             action = "noop_same_hash"
+            if _noop_observations is not None:
+                key = entry.destination_scope, entry.destination
+                digest, mode, before = _noop_file_observation(*key, roots)
+                if digest != entry.sha256 or mode != entry.mode:
+                    raise TransactionError(f"no-op destination custody changed: {key[0]}:{key[1]}")
+                _noop_observations[key] = before
         elif dest.exists():
-            if entry.overwrite == "fail" or entry.overwrite == "same_hash_ok":
+            # same_hash_ok still refuses a silent replacement. An explicit upgrade
+            # may replace only after apply records a digest-checked backup.
+            if entry.overwrite == "fail" or (entry.overwrite == "same_hash_ok" and not verified_upgrade):
                 raise TransactionError(f"destination exists with different content or mode: {entry.destination_scope}:{entry.destination}")
             action = "backup_replace"
         else:
@@ -372,8 +442,14 @@ def apply_install(
     env: dict[str, str] | None = None,
     inject_failure_after: int | None = None,
     application_root: Path | None = None,
+    *,
+    verified_upgrade: bool = False,
 ) -> dict[str, Any]:
-    plan = plan_install(manifest, payload_root, env, application_root)
+    noop_observations: dict[tuple[str, str], tuple[Any, ...]] = {}
+    plan = plan_install(
+        manifest, payload_root, env, application_root,
+        verified_upgrade=verified_upgrade, _noop_observations=noop_observations,
+    )
     roots = _roots_for(env, application_root)
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
@@ -474,6 +550,18 @@ def apply_install(
         os.close(fd)
         receipt_tmp = Path(tmp_name)
         receipt_tmp.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        # Do not publish a receipt that merely repeats a no-op plan observation.
+        # Reopen the destination after all rows and receipt preparation; a
+        # changed target is not an Installer write and remains untouched.
+        for item in plan:
+            if item.action != "noop_same_hash":
+                continue
+            key = item.destination_scope, item.destination
+            digest, mode, current = _noop_file_observation(*key, roots)
+            if (digest, mode, current) != (
+                item.expected_sha256, item.expected_mode, noop_observations[key]
+            ):
+                raise TransactionError(f"no-op destination custody changed: {key[0]}:{key[1]}")
         os.replace(receipt_tmp, receipt_path)
         receipt_tmp = None
         if not any(backup_root.iterdir()):

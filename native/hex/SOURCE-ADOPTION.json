@@ -11,10 +11,10 @@
   },
   "kernel": {
     "repository": "Vado42-chris/xi-io_installer",
-    "ref": "798c4ccfa7c7f2f0ff7bb106f30189782a030033",
+    "ref": "7842c6c959278f280d1da95255f863925b4b606d",
     "acceptance_state": "ACCEPTED_MAIN",
-    "owner_pr": 61,
-    "acceptance_note": "Accepted Installer #61 (descends from #51): adopted dependency receipt and portable runtime configuration, application-scoped payloads (managed application roots) and typed runtime configuration. Conserves #51: unique dependency service identity and consume-time export verification before runtime activation. Byte-identical to the Installer installed on Loki (xi-io-installer-kernel, 23/23 modules).",
+    "owner_pr": 58,
+    "acceptance_note": "Accepted Installer #58, exact accepted main after #70, conserves #61 application-scoped payloads, unique dependency service identity and consume-time export verification before runtime activation; adds Windows held native custody, strict install-receipt classification, upgrade lineage, bounded immutable receiving and native kernel source closure (27/27 modules). No Windows service registration or production grant is implied.",
     "accepted_generation_history": [
       {
         "owner_pr": 18,
@@ -94,34 +94,93 @@
       {
         "owner_pr": 61,
         "merge_ref": "798c4ccfa7c7f2f0ff7bb106f30189782a030033",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 62,
+        "merge_ref": "fd2dd906871e5e330a998228d99adc4b10d47645",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 54,
+        "merge_ref": "aeb51fadc10e7e8e77967546e280536d00a03bac",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 63,
+        "merge_ref": "5d1ff54b3954ee96f1feaf0e1e1bc97d78d5aa0c",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 64,
+        "merge_ref": "a384709900810426eab33fe0e0d99d30065606fb",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 65,
+        "merge_ref": "1bd36f00fefdb5700e30423254594056b37a2b18",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 66,
+        "merge_ref": "79d4b0bd4f35eab4292d66257a39698cbf92fd32",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 67,
+        "merge_ref": "3f197136dbe0b82715cb27a6031a191badeadab9",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 68,
+        "merge_ref": "c809459d4b1119e88aef22a6d20a1fc7f5ea16ba",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 69,
+        "merge_ref": "75eb1b2ac065db2056c76bdf29ebb6f4066e2203",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 70,
+        "merge_ref": "2371daa822188fd0e2dd2f603745edfce320132f",
+        "status": "ACCEPTED_PREDECESSOR"
+      },
+      {
+        "owner_pr": 58,
+        "merge_ref": "7842c6c959278f280d1da95255f863925b4b606d",
         "status": "CURRENT_ACCEPTED_MAIN"
       }
     ],
     "currentness_rule": "Vendored kernel must match latest accepted Installer main generation; a newer lane report about an older merged PR cannot downgrade currentness.",
     "files_unchanged_git_blob": {
       "__init__.py": "8638a08518d86ef0fd48933d4b0174c026c59136",
-      "cli.py": "707314cb5268020358973d67ba5f8ad304ecdef1",
+      "cli.py": "1ce6c872378ecd426795595fd53d90f84be295a1",
       "consent.py": "52e6adfbd15da70dc6d18ded1f9025266ac9c2b7",
-      "dependency_binding.py": "6f4414a115e3d95faba29bb062689084c6c50c14",
-      "dependency_receipt_verification.py": "c1b51cb17a2663b97f6b5668d24676fd83fec5cc",
+      "dependency_binding.py": "accd275ff8deefd6551f996f943c7639f9552539",
+      "dependency_receipt_verification.py": "cfc8976913f05a02a8371e3cb8755c772f29ad58",
       "diagnostics.py": "e173b12fb42b7e33f9e7dd7379491d7048e8e520",
       "discovery.py": "6b84520098dea4cef3cbf6249fc2437b2184dd14",
+      "executable_migration.py": "43d48ad53d6d0ff149e06551164bd43805454d1a",
       "managed_update.py": "9b1a9965a54472af9d635b08cfb94fdbbe201caf",
       "managed_update_cli.py": "89d697e0aae559ffa8d3756179279990e483fa26",
-      "manifest.py": "db3ace83f2ffd700816c78530874241024b0fc08",
-      "observability.py": "27478747baf903ae13d7c3fb0cde862d4ff08287",
+      "manifest.py": "ae3ddb2dcdd4359372e14307f109d0621d97b605",
+      "observability.py": "a40ceab8f3b25a7a7205c4b9b2eccf58c55cba39",
       "private_acquisition.py": "75ca07f5185647ab194d4352f5e8dd49209a5110",
       "redaction.py": "11372bf25339d76d56fc230f7ae1548e8d79a145",
       "running_generation.py": "b79bd3b6901dcfd9c6e7419a2afd4e9972353af5",
       "runtime_activation.py": "44980dd45577978e386bdbaa72ee9848742f2f0b",
-      "runtime_binding.py": "d49a7308d560cb44b8413457468be02108029e22",
+      "runtime_binding.py": "79ed756c89ee0b7300e6a232087b5de90ab78a4c",
       "runtime_config.py": "36c96135b4aa5f57f489e9adf1b4e4edfef4fdbd",
       "runtime_configuration.py": "98b8b58a126e1750f55290ab289454b698f509a6",
-      "runtime_profile.py": "78b1b68765d976cebe7aba897bbf7bc930e62ad0",
+      "runtime_profile.py": "6b43b597ba8541fd8c58d16a639ce9e727c3e0e0",
       "service_profile.py": "41f932e0d90027a3332c33dc9a5d6db04fd3039e",
       "service_unit_materialization.py": "720f223cb11acadbfe8a6e68378b9e4a2c5404e6",
-      "transaction.py": "50258c0eb0f16d3a1f8849fc6b6e2591c3ff94ce",
-      "update_request.py": "abe3b7944d061603142f8ca01b180dcc877d1869"
+      "transaction.py": "87d8006dd079e9f5542eb019612d8266d37b4347",
+      "update_request.py": "abe3b7944d061603142f8ca01b180dcc877d1869",
+      "windows_file_custody.py": "9e22c2c3f9e8056018f024acc23becba341c8896",
+      "windows_operation_journal.py": "f4cecc1c81ddd933b70a638739b5cc0fa260339b",
+      "windows_transaction.py": "18c4427f598db19da14d29df8061d18ecd92e0ee"
     }
   },
   "cli": {
