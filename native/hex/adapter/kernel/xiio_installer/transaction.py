@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -8,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -31,6 +33,26 @@ class PlanItem:
     expected_mode: int
     existing_mode: int | None
     overwrite: str
+
+
+def _roots_for(env: dict[str, str] | None, application_root: Path | None) -> dict[str, Path]:
+    roots = dict(xdg_roots(env))
+    if application_root is not None:
+        if not application_root.is_absolute():
+            raise TransactionError("application root must be absolute")
+        if application_root.is_symlink() or not application_root.is_dir():
+            raise TransactionError("application root must be an existing non-symlink directory")
+        roots["application"] = application_root
+    # No application root supplied: the "application" scope is absent, so any
+    # manifest row targeting it is refused by _dest_path. No $HOME fallback.
+    return roots
+
+
+def _application_root_identity(application_root: Path | None) -> str | None:
+    if application_root is None:
+        return None
+    resolved = application_root.resolve(strict=True)
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
 
 
 def _dest_path(scope: str, rel: str, roots: dict[str, Path]) -> Path:
@@ -89,9 +111,70 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, str] | None = None) -> list[PlanItem]:
+
+def _noop_file_observation(
+    scope: str, rel: str, roots: dict[str, Path]
+) -> tuple[str, int, tuple[Any, ...]]:
+    """Read one POSIX no-op target through its scoped, held directory/file fds."""
+    error = f"no-op destination custody changed: {scope}:{rel}"
+    def identity(s: os.stat_result) -> tuple[int, int]:
+        return s.st_dev, s.st_ino
+
+    def file_state(s: os.stat_result) -> tuple[int, ...]:
+        return (*identity(s), s.st_mode, s.st_size, s.st_nlink, s.st_mtime_ns, s.st_ctime_ns)
+
+    try:
+        root = roots[scope].resolve(strict=True)
+        dest = _dest_path(scope, rel, roots)
+        parts = dest.relative_to(root).parts
+        dflags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        with ExitStack() as held:
+            root_fd = os.open(root, dflags)
+            held.callback(os.close, root_fd)
+            root_id = identity(os.fstat(root_fd))
+            links = []
+            parent_fd = root_fd
+            for part in parts[:-1]:
+                child = os.open(part, dflags, dir_fd=parent_fd)
+                held.callback(os.close, child)
+                links.append((parent_fd, part, identity(os.fstat(child))))
+                parent_fd = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            held.callback(os.close, fd)
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise TransactionError(error)
+            checksum = hashlib.sha256()
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    checksum.update(chunk)
+            fingerprint = file_state(before)
+            if (
+                fingerprint != file_state(os.fstat(fd))
+                or fingerprint != file_state(os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False))
+                or root_id != identity(root.lstat())
+                or any(expected != identity(os.stat(part, dir_fd=parent, follow_symlinks=False))
+                       for parent, part, expected in links)
+            ):
+                raise TransactionError(error)
+            return checksum.hexdigest(), stat.S_IMODE(before.st_mode), (
+                root, root_id, tuple(row[2] for row in links), fingerprint
+            )
+    except (OSError, ValueError) as exc:
+        raise TransactionError(error) from exc
+
+
+def plan_install(
+    manifest: ProductManifest,
+    payload_root: Path,
+    env: dict[str, str] | None = None,
+    application_root: Path | None = None,
+    *,
+    verified_upgrade: bool = False,
+    _noop_observations: dict[tuple[str, str], tuple[Any, ...]] | None = None,
+) -> list[PlanItem]:
     verify_payload(manifest, payload_root)
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
     plan: list[PlanItem] = []
     for entry in manifest.entries:
         dest = _dest_path(entry.destination_scope, entry.destination, roots)
@@ -104,8 +187,16 @@ def plan_install(manifest: ProductManifest, payload_root: Path, env: dict[str, s
         exact_state = existing == entry.sha256 and existing_mode == entry.mode
         if exact_state:
             action = "noop_same_hash"
+            if _noop_observations is not None:
+                key = entry.destination_scope, entry.destination
+                digest, mode, before = _noop_file_observation(*key, roots)
+                if digest != entry.sha256 or mode != entry.mode:
+                    raise TransactionError(f"no-op destination custody changed: {key[0]}:{key[1]}")
+                _noop_observations[key] = before
         elif dest.exists():
-            if entry.overwrite == "fail" or entry.overwrite == "same_hash_ok":
+            # same_hash_ok still refuses a silent replacement. An explicit upgrade
+            # may replace only after apply records a digest-checked backup.
+            if entry.overwrite == "fail" or (entry.overwrite == "same_hash_ok" and not verified_upgrade):
                 raise TransactionError(f"destination exists with different content or mode: {entry.destination_scope}:{entry.destination}")
             action = "backup_replace"
         else:
@@ -350,9 +441,16 @@ def apply_install(
     receipt_path: Path,
     env: dict[str, str] | None = None,
     inject_failure_after: int | None = None,
+    application_root: Path | None = None,
+    *,
+    verified_upgrade: bool = False,
 ) -> dict[str, Any]:
-    plan = plan_install(manifest, payload_root, env)
-    roots = xdg_roots(env)
+    noop_observations: dict[tuple[str, str], tuple[Any, ...]] = {}
+    plan = plan_install(
+        manifest, payload_root, env, application_root,
+        verified_upgrade=verified_upgrade, _noop_observations=noop_observations,
+    )
+    roots = _roots_for(env, application_root)
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
@@ -441,12 +539,29 @@ def apply_install(
             "channel": manifest.channel,
             "fixture": manifest.fixture,
             "entries": completed,
+            "application_root_sha256": (
+                _application_root_identity(application_root)
+                if any(item.get("destination_scope") == "application" for item in completed)
+                else None
+            ),
             "absolute_paths_redacted": True,
         }
         fd, tmp_name = tempfile.mkstemp(prefix=f".{receipt_path.name}.", suffix=".tmp", dir=receipt_path.parent)
         os.close(fd)
         receipt_tmp = Path(tmp_name)
         receipt_tmp.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        # Do not publish a receipt that merely repeats a no-op plan observation.
+        # Reopen the destination after all rows and receipt preparation; a
+        # changed target is not an Installer write and remains untouched.
+        for item in plan:
+            if item.action != "noop_same_hash":
+                continue
+            key = item.destination_scope, item.destination
+            digest, mode, current = _noop_file_observation(*key, roots)
+            if (digest, mode, current) != (
+                item.expected_sha256, item.expected_mode, noop_observations[key]
+            ):
+                raise TransactionError(f"no-op destination custody changed: {key[0]}:{key[1]}")
         os.replace(receipt_tmp, receipt_path)
         receipt_tmp = None
         if not any(backup_root.iterdir()):
@@ -581,7 +696,7 @@ def _verify_rolled_back(entries: list[dict[str, Any]], roots: dict[str, Path]) -
             raise TransactionError(f"rollback verification failed: {scope}:{destination}")
 
 
-def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
+def rollback(receipt_path: Path, env: dict[str, str] | None = None, application_root: Path | None = None) -> None:
     if receipt_path.is_symlink():
         raise TransactionError("receipt path symlink forbidden")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -590,7 +705,14 @@ def rollback(receipt_path: Path, env: dict[str, str] | None = None) -> None:
     entries = receipt.get("entries")
     if not isinstance(entries, list):
         raise TransactionError("rollback receipt entries invalid")
-    roots = xdg_roots(env)
+    roots = _roots_for(env, application_root)
+    if any(isinstance(item, dict) and item.get("destination_scope") == "application" for item in entries):
+        expected_root_identity = receipt.get("application_root_sha256")
+        if not isinstance(expected_root_identity, str) or not SHA256_RE.fullmatch(expected_root_identity):
+            raise TransactionError("rollback receipt missing application root identity")
+        observed_root_identity = _application_root_identity(application_root)
+        if observed_root_identity != expected_root_identity:
+            raise TransactionError("rollback application root identity mismatch")
     backup_root = receipt_path.parent / (receipt_path.stem + ".rollback")
     if backup_root.is_symlink():
         raise TransactionError("rollback custody path symlink forbidden")

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-ALLOWED_SCOPES = {"xdg_config", "xdg_data", "xdg_state", "xdg_cache"}
+ALLOWED_SCOPES = {"xdg_config", "xdg_data", "xdg_state", "xdg_cache", "application"}
 ALLOWED_CHANNELS = {"stable", "rc", "beta", "alpha", "fixture"}
 
 class ManifestError(ValueError):
@@ -59,7 +59,11 @@ def sha256_file(path: Path) -> str:
 
 
 def load_manifest(path: Path) -> ProductManifest:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    return parse_manifest(json.loads(path.read_text(encoding="utf-8")))
+
+
+def parse_manifest(raw: dict[str, Any]) -> ProductManifest:
+    """Reuse the exact manifest validation for already bounded, verified bytes."""
     if raw.get("schema_version") != "xiio-installer-product-manifest-v1":
         raise ManifestError("unsupported schema_version")
     required = ["profile_id", "product_id", "display_name", "version", "channel", "payload"]

@@ -149,9 +149,12 @@ def activate_runtime_profile(
         if reload_result.returncode!=0:
             raise RuntimeActivationError("USER_SYSTEMD_RELOAD_FAILED")
         for service in selected:
-            enable=_run(["systemctl","--user","enable","--now",service.unit],timeout=20)
-            if enable.returncode!=0:
-                raise RuntimeActivationError("SERVICE_ENABLE_START_FAILED:"+service.service_id)
+            # Starting a service is a distinct effect from enabling login/boot autostart.
+            # Runtime activation owns START only. ENABLE_AUTOSTART requires a separate,
+            # explicit effect contract and must never be smuggled through activation.
+            start=_run(["systemctl","--user","start",service.unit],timeout=20)
+            if start.returncode!=0:
+                raise RuntimeActivationError("SERVICE_START_FAILED:"+service.service_id)
             state=_run(["systemctl","--user","is-active",service.unit],timeout=5)
             if state.returncode!=0 or state.stdout.strip()!="active":
                 raise RuntimeActivationError("SERVICE_NOT_ACTIVE:"+service.service_id)
@@ -174,7 +177,9 @@ def activate_runtime_profile(
         for row in reversed(activated):
             unit=row["unit"]
             if not pre.get(unit,{}).get("active",False):
-                _run(["systemctl","--user","disable","--now",unit],timeout=15)
+                # Roll back only the START effect owned by this transaction.
+                # Never mutate pre-existing enablement state.
+                _run(["systemctl","--user","stop",unit],timeout=15)
         raise
 
     receipt={

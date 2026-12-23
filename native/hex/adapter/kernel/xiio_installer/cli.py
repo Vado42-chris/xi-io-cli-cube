@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 from . import __version__
 from .discovery import discover_host
 from .manifest import load_manifest, verify_payload
-from .dependency_binding import bind_dependency_manifest
+from .dependency_binding import bind_dependency_manifest, adopt_existing_dependency_binding
 from .dependency_receipt_verification import verify_dependency_binding_receipt
 from .diagnostics import diagnostic_bundle, evidence_status
 from .observability import OperationJournal, inspect_operation, list_operations
@@ -20,6 +21,18 @@ from .service_profile import compile_service_activation, load_service_profile
 from .update_request import authorize_update, load_update_request
 from .runtime_profile import load_runtime_profile, qualify_update_request
 from .runtime_activation import activate_runtime_profile, revoke_runtime_consent, verify_runtime_activation_receipt
+from .runtime_config import materialize_runtime_config
+
+
+def _native_windows_predecessor_args(args):
+    inputs=(args.windows_predecessor_manifest,args.windows_predecessor_receipt,args.windows_predecessor_sha256)
+    if not any(part is not None for part in inputs):
+        return None
+    if not all(part is not None for part in inputs) or not args.verified_upgrade or args.application_root is not None:
+        raise RuntimeError("WINDOWS_NATIVE_UPGRADE_EXACT_PREDECESSOR_REQUIRED")
+    if os.name!="nt":
+        raise RuntimeError("WINDOWS_NATIVE_ORIGIN_HOST_REQUIRED")
+    return load_manifest(inputs[0]),inputs[1],inputs[2]
 
 
 def _refs_from_items(items: list[Any]) -> list[dict[str, Any]]:
@@ -52,9 +65,11 @@ def _expected_action(cmd: str) -> str:
     return {
         "discover": "discover local host capabilities without mutation",
         "verify-payload": "verify immutable product payload custody",
+        "adopt-installed-dependency": "bind existing installed receipt and fresh readback without another apply",
         "verify-dependency-binding": "reopen and verify installed dependency binding custody without mutation",
         "verify-runtime-activation": "reopen runtime activation custody and re-probe live service generations without mutation",
         "plan": "compile an installation plan without mutation",
+        "inspect-native-windows-upgrade": "read exact native rollback intent and custody without mutation",
         "apply": "apply an explicitly approved installation transaction",
         "rollback": "rollback an explicitly approved installation transaction",
         "consent-write": "store explicit local install/update permissions",
@@ -64,6 +79,7 @@ def _expected_action(cmd: str) -> str:
         "service-activation": "compile a consent-bound local service activation packet",
         "update-authorize": "authorize a central update request against local consent",
         "activate-runtime": "activate explicitly opted-in runtime services and persist consent/readback",
+        "materialize-runtime-config": "materialize explicitly approved runtime configuration and verify readback",
         "revoke-runtime-consent": "revoke future managed-update consent without silently stopping services",
         "qualify-update": "qualify a central update request against local runtime consent without executing it",
         "diagnostic-bundle": "export a redacted diagnostic bundle to an explicitly approved external path",
@@ -153,16 +169,37 @@ def main(argv: list[str] | None = None) -> int:
     pp = sub.add_parser("plan")
     pp.add_argument("manifest", type=Path)
     pp.add_argument("payload_root", type=Path)
+    pp.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; no default")
+    pp.add_argument("--verified-upgrade", action="store_true", help="plan a digest-checked backup replacement of same_hash_ok destinations that hold a predecessor")
     ap = sub.add_parser("apply")
     ap.add_argument("manifest", type=Path)
     ap.add_argument("payload_root", type=Path)
     ap.add_argument("receipt", type=Path)
     ap.add_argument("--approve", action="store_true", help="required for mutation")
+    ap.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; no default")
+    ap.add_argument("--verified-upgrade", action="store_true", help="replace same_hash_ok destinations that hold a predecessor, only after a digest-checked backup; rollback restores it")
+    for selected in (pp,ap):
+        selected.add_argument("--windows-predecessor-manifest",type=Path)
+        selected.add_argument("--windows-predecessor-receipt",type=Path)
+        selected.add_argument("--windows-predecessor-sha256")
+    for selected in (pp, ap):
+        selected.add_argument("--executable-migration-destination", help="one existing xdg_data executable destination; all other manifest rows remain unapplied")
+        selected.add_argument("--expected-executable-manifest-sha256", help="exact approved immutable source manifest SHA-256")
+        selected.add_argument("--executable-parent-mode", type=lambda v:int(v,8), help="explicit reviewed 0700/0755 parent permission removal")
+    pp.add_argument("--executable-migration-receipt", type=Path, help="exact private receipt coordinate for reviewed executable migration")
+    ap.add_argument("--approved-executable-plan-sha256", help="exact native guarded executable migration plan digest")
+    pp.add_argument("--windows-upgrade-receipt",type=Path,help="receipt coordinate bound into the reviewed Windows plan")
+    ap.add_argument("--approved-windows-plan-sha256",help="digest of the exact native Windows upgrade plan")
+    ap.add_argument("--native-windows-fresh-origin",action="store_true",
+                    help="create-only install in an existing private NTFS root and issue a native preimage receipt")
     vd = sub.add_parser("verify-dependency-binding")
     vd.add_argument("binding_receipt", type=Path)
     vd.add_argument("expected_dependency_id")
     vd.add_argument("expected_owner_repo")
     vd.add_argument("expected_generation")
+    vd.add_argument("--require-install-receipt-custody",action="store_true",help="refuse historical bindings without exact fresh install-receipt digest and classification custody")
+    vd.add_argument("--expect-full-windows-content-count",type=int,
+                    help="require an independently reopened Windows adoption covering this many files")
     va = sub.add_parser("verify-runtime-activation")
     va.add_argument("activation_receipt", type=Path)
     va.add_argument("expected_profile_id")
@@ -177,10 +214,32 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("expected_owner_repo")
     bp.add_argument("expected_generation")
     bp.add_argument("--descriptor", type=Path, help="separate dependency/runtime descriptor for strict product manifests")
+    bp.add_argument("--application-root", type=Path, default=None, help="explicit root for application-scoped dependency exports; no XDG fallback")
     bp.add_argument("--approve", action="store_true", help="required for dependency installation")
+    ae = sub.add_parser("adopt-installed-dependency")
+    ae.add_argument("manifest", type=Path)
+    ae.add_argument("existing_install_receipt", type=Path)
+    ae.add_argument("binding_receipt", type=Path)
+    ae.add_argument("expected_dependency_id")
+    ae.add_argument("expected_owner_repo")
+    ae.add_argument("expected_generation")
+    ae.add_argument("--descriptor", type=Path)
+    ae.add_argument("--application-root", type=Path)
+    ae.add_argument("--expected-install-receipt-sha256",
+                    help="exact digest of the existing private install receipt; required on Windows")
+    ae.add_argument("--approve", action="store_true", help="required to create only the verified binding receipt")
+    ni = sub.add_parser("inspect-native-windows-upgrade")
+    ni.add_argument("receipt",type=Path)
+    ni.add_argument("expected_plan_sha256")
     rp = sub.add_parser("rollback")
     rp.add_argument("receipt", type=Path)
+    rp.add_argument("--application-root", type=Path, default=None, help="explicit root for the application destination scope; must match the applied transaction")
     rp.add_argument("--approve", action="store_true", help="required for mutation")
+    rp.add_argument("--approved-executable-plan-sha256", help="exact reviewed guarded executable migration plan digest")
+    rp.add_argument("--expected-executable-intent-sha256", help="exact durable guarded executable migration intent digest")
+    rp.add_argument("--windows-plan-sha256",help="expected reviewed Windows upgrade plan digest")
+    rp.add_argument("--windows-intent-sha256",help="independently verified private native upgrade intent digest")
+
     cp = sub.add_parser("consent-write")
     cp.add_argument("policy", type=Path)
     cp.add_argument("receipt", type=Path)
@@ -218,6 +277,15 @@ def main(argv: list[str] | None = None) -> int:
     ar.add_argument("--principal-ref", default="local-user")
     ar.add_argument("--release-generation", help="exact accepted release generation for RESOLVE_FROM_RELEASE_LOCK profiles")
     ar.add_argument("--approve", action="store_true", help="required for runtime activation")
+    mc = sub.add_parser("materialize-runtime-config")
+    mc.add_argument("runtime_profile", type=Path)
+    mc.add_argument("bindings", type=Path, help="JSON object of explicit runtime environment bindings")
+    mc.add_argument("destination", help="relative XDG config destination, e.g. xi-io/sam-law/runtime.env")
+    mc.add_argument("--xdg-config-home", type=Path, required=True, help="explicit XDG configuration root; no HOME fallback")
+    mc.add_argument("--grant", action="append", default=[])
+    mc.add_argument("--principal-ref", default="local-user")
+    mc.add_argument("--release-generation", help="exact accepted release generation for RESOLVE_FROM_RELEASE_LOCK profiles")
+    mc.add_argument("--approve", action="store_true", help="required to materialize runtime configuration")
     rr = sub.add_parser("revoke-runtime-consent")
     rr.add_argument("consent_receipt", type=Path)
     rr.add_argument("--approve", action="store_true", help="required for consent revocation")
@@ -266,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 70
 
-    approval_required = args.cmd in {"apply", "bind-dependency-manifest", "rollback", "consent-write", "consent-update", "activate-runtime", "revoke-runtime-consent"} or (
+    approval_required = args.cmd in {"apply", "bind-dependency-manifest", "adopt-installed-dependency", "rollback", "consent-write", "consent-update", "activate-runtime", "materialize-runtime-config", "revoke-runtime-consent"} or (
         args.cmd == "diagnostic-bundle" and args.output is not None
     )
     if approval_required and not args.approve:
@@ -403,6 +471,40 @@ def main(argv: list[str] | None = None) -> int:
             if not finalized: return 70
             print(json.dumps(result, indent=2))
             return 0
+        if args.cmd == "materialize-runtime-config":
+            if not args.xdg_config_home.is_absolute():
+                raise RuntimeError("RUNTIME_CONFIG_XDG_ROOT_ABSOLUTE_REQUIRED")
+            profile = load_runtime_profile(args.runtime_profile, release_generation=args.release_generation)
+            bindings = json.loads(args.bindings.read_text(encoding="utf-8"))
+            if not isinstance(bindings, dict):
+                raise RuntimeError("RUNTIME_CONFIG_BINDINGS_OBJECT_REQUIRED")
+            result = materialize_runtime_config(
+                profile,
+                bindings=bindings,
+                destination=args.destination,
+                grants=args.grant,
+                xdg_config_home=args.xdg_config_home,
+                principal_ref=args.principal_ref,
+            )
+            target = args.xdg_config_home / result["destination"]
+            finalized = _finish_terminal_or_report_unknown(
+                journal, "passed", "approved runtime configuration materialized and independently read back",
+                expected_action=expected, execution_result="succeeded",
+                do_not_retry_before_reconcile=True,
+                changed_resources=[{"kind":"runtime_config","path":redact_text(str(target))}],
+                rollback_eligible=False,
+                details={
+                    "kernel_version":__version__,
+                    "profile_id":result["profile_id"],
+                    "profile_generation":result["profile_generation"],
+                    "product_id":result["product_id"],
+                    "binding_keys":result["binding_keys"],
+                    "sha256":result["sha256"],
+                },
+            )
+            if not finalized: return 70
+            print(json.dumps(result, indent=2))
+            return 0
         if args.cmd == "revoke-runtime-consent":
             result = revoke_runtime_consent(args.consent_receipt)
             finalized = _finish_terminal_or_report_unknown(
@@ -464,7 +566,12 @@ def main(argv: list[str] | None = None) -> int:
                 expected_dependency_id=args.expected_dependency_id,
                 expected_owner_repo=args.expected_owner_repo,
                 expected_generation=args.expected_generation,
+                require_install_receipt_custody=args.require_install_receipt_custody,
             )
+            if (args.expect_full_windows_content_count is not None
+                and (args.expect_full_windows_content_count <= 0
+                     or result.get("installed_content_files_verified") != args.expect_full_windows_content_count)):
+                raise RuntimeError("DEPENDENCY_ADOPTION_FULL_WINDOWS_CONTENT_PROOF_REQUIRED")
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "passed",
@@ -511,23 +618,68 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "plan":
             m = load_manifest(args.manifest)
-            plan = plan_install(m, args.payload_root)
+            native_predecessor=_native_windows_predecessor_args(args)
+            executable_args = (args.executable_migration_destination,args.expected_executable_manifest_sha256,
+                               args.executable_parent_mode,args.executable_migration_receipt)
+            if any(value is not None for value in executable_args):
+                if any(value is None for value in executable_args) or native_predecessor is not None or args.application_root is not None or args.verified_upgrade or args.windows_upgrade_receipt is not None:
+                    raise RuntimeError("EXECUTABLE_MIGRATION_EXACT_REVIEW_ARGUMENTS_REQUIRED")
+                from .executable_migration import plan_executable_migration
+                plan=plan_executable_migration(args.manifest,args.payload_root,args.executable_migration_destination,
+                     args.expected_executable_manifest_sha256,receipt_path=args.executable_migration_receipt,
+                     requested_parent_mode=args.executable_parent_mode)
+            elif native_predecessor is not None:
+                from .windows_transaction import plan_native_windows_upgrade_receipt
+                if args.windows_upgrade_receipt is None:
+                    raise RuntimeError("WINDOWS_NATIVE_UPGRADE_RECEIPT_COORDINATE_REQUIRED")
+                plan=plan_native_windows_upgrade_receipt(
+                    m,args.payload_root,args.windows_upgrade_receipt,verified_predecessor=native_predecessor)
+            else:
+                if args.windows_upgrade_receipt is not None:
+                    raise RuntimeError("WINDOWS_NATIVE_UPGRADE_EXACT_PREDECESSOR_REQUIRED")
+                plan=plan_install(m,args.payload_root,application_root=args.application_root,
+                                  verified_upgrade=args.verified_upgrade)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "passed",
                 "installation plan compiled",
                 expected_action=expected,
                 execution_result="succeeded",
-                changed_resources=_refs_from_items(plan),
+                changed_resources=_refs_from_items(plan.get("rows",[]) if isinstance(plan,dict) else plan),
                 details={"kernel_version": __version__},
             )
             if not finalized:
                 return 70
-            print(json.dumps([x.__dict__ for x in plan], indent=2))
+            print(json.dumps(plan if isinstance(plan,dict) else [x.__dict__ for x in plan], indent=2))
             return 0
         if args.cmd == "apply":
             m = load_manifest(args.manifest)
-            receipt = apply_install(m, args.payload_root, args.receipt)
+            native_predecessor=_native_windows_predecessor_args(args)
+            executable_args=(args.executable_migration_destination,args.expected_executable_manifest_sha256,
+                             args.executable_parent_mode,args.approved_executable_plan_sha256)
+            if any(value is not None for value in executable_args):
+                if any(value is None for value in executable_args) or native_predecessor is not None or args.application_root is not None or args.verified_upgrade or args.native_windows_fresh_origin or args.approved_windows_plan_sha256 is not None:
+                    raise RuntimeError("EXECUTABLE_MIGRATION_EXACT_REVIEW_ARGUMENTS_REQUIRED")
+                from .executable_migration import apply_executable_migration
+                receipt=apply_executable_migration(args.manifest,args.payload_root,args.executable_migration_destination,
+                      args.expected_executable_manifest_sha256,receipt_path=args.receipt,
+                      requested_parent_mode=args.executable_parent_mode,approved_plan_sha256=args.approved_executable_plan_sha256)
+            elif args.native_windows_fresh_origin:
+                if (os.name!="nt" or args.application_root is not None or args.verified_upgrade
+                    or native_predecessor is not None or args.approved_windows_plan_sha256 is not None):
+                    raise RuntimeError("WINDOWS_NATIVE_ORIGIN_REQUEST_CONFLICT")
+                from .windows_transaction import apply_install_windows
+                receipt=apply_install_windows(m,args.payload_root,args.receipt,native_fresh_predecessor=True)
+            elif native_predecessor is not None:
+                from .windows_transaction import apply_install_windows
+                receipt=apply_install_windows(
+                    m,args.payload_root,args.receipt,verified_predecessor=native_predecessor,
+                    approved_windows_plan_sha256=args.approved_windows_plan_sha256)
+            else:
+                if args.approved_windows_plan_sha256 is not None or (os.name=="nt" and args.verified_upgrade):
+                    raise RuntimeError("WINDOWS_NATIVE_UPGRADE_EXACT_PREDECESSOR_REQUIRED")
+                receipt=apply_install(m,args.payload_root,args.receipt,application_root=args.application_root,
+                                      verified_upgrade=args.verified_upgrade)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "passed",
@@ -536,7 +688,7 @@ def main(argv: list[str] | None = None) -> int:
                 execution_result="succeeded",
                 do_not_retry_before_reconcile=True,
                 changed_resources=_refs_from_items(receipt.get("entries", [])),
-                rollback_eligible=True,
+                rollback_eligible=not args.native_windows_fresh_origin,
                 details={"kernel_version": __version__},
             )
             if not finalized:
@@ -548,16 +700,55 @@ def main(argv: list[str] | None = None) -> int:
             descriptor = json.loads(args.descriptor.read_text(encoding="utf-8")) if args.descriptor is not None else None
             receipt = bind_dependency_manifest(m,args.payload_root,args.install_receipt,args.binding_receipt,
                 expected_dependency_id=args.expected_dependency_id,expected_owner_repo=args.expected_owner_repo,expected_generation=args.expected_generation,
-                descriptor=descriptor)
+                descriptor=descriptor,application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(journal,"passed","dependency manifest installed and runtime exports independently rebound",
                 expected_action=expected,execution_result="succeeded",do_not_retry_before_reconcile=True,
                 changed_resources=[{"kind":"dependency_binding_receipt","path":redact_text(str(args.binding_receipt))}],rollback_eligible=True,
                 details={"kernel_version":__version__,"dependency_id":receipt["dependency_id"],"accepted_generation":receipt["accepted_generation"]})
             if not finalized:return 70
             print(json.dumps(receipt,indent=2));return 0
+        if args.cmd == "adopt-installed-dependency":
+            m = load_manifest(args.manifest)
+            descriptor = json.loads(args.descriptor.read_text(encoding="utf-8")) if args.descriptor is not None else None
+            receipt = adopt_existing_dependency_binding(m,args.existing_install_receipt,args.binding_receipt,
+                expected_dependency_id=args.expected_dependency_id,expected_owner_repo=args.expected_owner_repo,expected_generation=args.expected_generation,
+                descriptor=descriptor,application_root=args.application_root,
+                expected_install_receipt_sha256=args.expected_install_receipt_sha256)
+            finalized = _finish_terminal_or_report_unknown(journal,"passed","existing install receipt reopened; binding exports verified without applying product again",
+                expected_action=expected,execution_result="succeeded",do_not_retry_before_reconcile=True,
+                changed_resources=[{"kind":"dependency_binding_receipt","path":redact_text(str(args.binding_receipt))}],rollback_eligible=False,
+                details={"kernel_version":__version__,"dependency_id":receipt["dependency_id"],"accepted_generation":receipt["accepted_generation"],"custody_verified":True})
+            if not finalized:return 70
+            print(json.dumps(receipt,indent=2));return 0
+        if args.cmd == "inspect-native-windows-upgrade":
+            from .windows_transaction import inspect_native_windows_upgrade
+            result=inspect_native_windows_upgrade(args.receipt,args.expected_plan_sha256)
+            ready=result["intent_sha256"] is not None
+            finalized=_finish_terminal_or_report_unknown(
+                journal,"passed" if ready else "blocked","native Windows upgrade recovery custody inspected without payload effects",
+                expected_action=expected,execution_result="not_attempted",
+                rollback_eligible=result["rollback_eligible"],details={"state":result["state"]})
+            if not finalized:return 70
+            print(json.dumps(result,indent=2))
+            return 0 if ready else 3
         if args.cmd == "rollback":
-            changed = _receipt_refs(args.receipt)
-            rollback(args.receipt)
+            native_result=None
+            if args.approved_executable_plan_sha256 is not None or args.expected_executable_intent_sha256 is not None:
+                if args.application_root is not None or args.windows_plan_sha256 is not None or args.windows_intent_sha256 is not None or not args.approved_executable_plan_sha256 or not args.expected_executable_intent_sha256:
+                    raise RuntimeError("EXECUTABLE_MIGRATION_ROLLBACK_EXACT_SCOPE_REQUIRED")
+                from .executable_migration import rollback_executable_migration
+                native_result=rollback_executable_migration(args.receipt,args.approved_executable_plan_sha256,args.expected_executable_intent_sha256)
+                changed=[]
+            elif args.windows_plan_sha256 is not None or args.windows_intent_sha256 is not None:
+                if os.name!="nt" or args.application_root is not None or not args.windows_plan_sha256 or not args.windows_intent_sha256:
+                    raise RuntimeError("WINDOWS_NATIVE_UPGRADE_ROLLBACK_EXACT_SCOPE_REQUIRED")
+                from .windows_transaction import recover_native_windows_upgrade
+                native_result=recover_native_windows_upgrade(
+                    args.receipt,args.windows_plan_sha256,expected_intent_sha256=args.windows_intent_sha256)
+                changed=[]
+            else:
+                changed=_receipt_refs(args.receipt)
+                rollback(args.receipt,application_root=args.application_root)
             finalized = _finish_terminal_or_report_unknown(
                 journal,
                 "rolled_back",
@@ -572,7 +763,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if not finalized:
                 return 70
-            result = {"rolled_back": True, "receipt": redact_text(str(args.receipt))}
+            result = native_result if native_result is not None else {"rolled_back": True, "receipt": redact_text(str(args.receipt))}
             print(json.dumps(result, indent=2))
             return 0
         if args.cmd == "diagnostic-bundle" and args.output is not None:
