@@ -1,0 +1,332 @@
+{
+ "schema": "xiio.hex.devforge-install-steps/v1",
+ "status": "PROPOSED canonical steps for owner acceptance",
+ "plan": [
+  {
+   "step": 1,
+   "name": "DevForge target",
+   "purpose": "The install lands only on the registered, verified DevForge cube.",
+   "tool": "local-ci devforge-host-guard.sh and devforge-mount-readback.sh real",
+   "pass_receipt": "Guard PASS: topmost mount is ext4, read-write, loop-backed by the exact registered image; readback shows the systemd mount unit from fstab.",
+   "refusal_codes": [
+    "DEVFORGE_NOT_MOUNTED",
+    "FSTYPE_MISMATCH",
+    "NOT_LOOP_BACKED",
+    "BACKING_MISMATCH",
+    "SERVER_DEVFORGE_TARGET_UNDECLARED",
+    "SERVER_DEVFORGE_TARGET_OUTSIDE_MOUNT",
+    "SERVER_DEVFORGE_TARGET_NOT_MOUNTED",
+    "SERVER_DEVFORGE_TARGET_FSTYPE_MISMATCH",
+    "SERVER_DEVFORGE_TARGET_READ_ONLY",
+    "SERVER_DEVFORGE_TARGET_NO_INSTALL_ROOT"
+   ],
+   "owner": "host owner",
+   "stop_rule": "Any guard failure stops. Never fall back to NTFS, the OS drive or HOME.",
+   "product_inputs": [
+    "registered DevForge image path",
+    "mount point"
+   ],
+   "module_step": "devforge_target",
+   "module": "native/hex/adapter/install_steps/step01_devforge_target.py"
+  },
+  {
+   "step": 2,
+   "name": "Accepted pins",
+   "purpose": "Every product and dependency version is an accepted (merged) generation.",
+   "tool": "git: commit is on the owner repo main; owner descriptor pinned by sha256",
+   "pass_receipt": "For each pin: commit is an ancestor of owner main; descriptor sha256 recorded.",
+   "refusal_codes": [
+    "DESCRIPTOR_PIN_MISMATCH",
+    "DESCRIPTOR_STALE",
+    "SERVER_ACCEPTED_PINS_UNDECLARED",
+    "SERVER_ACCEPTED_PIN_INCOMPLETE",
+    "SERVER_ACCEPTED_PIN_NOT_ON_ACCEPTED_REF"
+   ],
+   "owner": "each owner repo",
+   "stop_rule": "A draft PR, staged checkout or isolated binding is not an accepted pin: stop.",
+   "product_inputs": [
+    "product generation",
+    "dependency generations",
+    "owner descriptors"
+   ],
+   "module_step": "accepted_pins",
+   "module": "native/hex/adapter/install_steps/step02_accepted_pins.py"
+  },
+  {
+   "step": 3,
+   "name": "Artifact",
+   "purpose": "The exact bytes come from the approved Publisher route and match independently.",
+   "tool": "Publisher download; independent sha256 of archive and manifest",
+   "pass_receipt": "Downloaded archive sha256 and manifest sha256 equal the published values, computed independently.",
+   "refusal_codes": [
+    "SERVER_ARTIFACT_UNDECLARED",
+    "SERVER_ARTIFACT_MISSING",
+    "SERVER_ARTIFACT_DIGEST_MISMATCH"
+   ],
+   "owner": "Publisher",
+   "stop_rule": "Digest mismatch stops; never override the pin or accept a mismatched archive.",
+   "product_inputs": [
+    "published archive",
+    "published manifest digest"
+   ],
+   "module_step": "artifact",
+   "module": "native/hex/adapter/install_steps/step03_artifact.py"
+  },
+  {
+   "step": 4,
+   "name": "Payload plan",
+   "purpose": "The Installer can place every file, and says what it would write.",
+   "tool": "xi-io-cli install payload <manifest> --payload <dir> --expect-sha256 <sha> [--application-root <dir> --application-mount <mount>]",
+   "pass_receipt": "DRY_RUN_PASS with the file plan count; nothing written.",
+   "refusal_codes": [
+    "INSTALLER_UNMANAGED",
+    "DRY_RUN_PASS"
+   ],
+   "owner": "CLI / Installer",
+   "stop_rule": "Only the managed Installer; no direct installer scripts or hand copies.",
+   "product_inputs": [
+    "manifest",
+    "payload dir",
+    "application root (if application-scoped)"
+   ],
+   "module_step": "payload_plan",
+   "module": "inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)"
+  },
+  {
+   "step": 5,
+   "name": "Dependencies",
+   "purpose": "Every dependency the product needs is installed and bound to an accepted generation.",
+   "tool": "xi-io-cli install payload, then install bind <dependency> --descriptor <file> --expect-descriptor-sha256 <sha>",
+   "pass_receipt": "Each dependency binding receipt BOUND, Installer verify readback ok; replay PASS_ALREADY_BOUND.",
+   "refusal_codes": [
+    "DEPENDENCY_RECEIPT_EXPORT_READBACK_MISMATCH",
+    "INSTALLED_MANIFEST_CHANGED",
+    "DESCRIPTOR_STALE",
+    "PASS_ALREADY_BOUND"
+   ],
+   "owner": "each dependency owner",
+   "stop_rule": "A drifted or unaccepted dependency stops; fix it at its owner and reinstall an accepted generation.",
+   "product_inputs": [
+    "dependency list from the product runtime profile"
+   ],
+   "module_step": "dependencies",
+   "module": "inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)"
+  },
+  {
+   "step": 6,
+   "name": "Product binding",
+   "purpose": "The product itself is bound to its runtime with its exports.",
+   "tool": "xi-io-cli install bind <product> --descriptor <owner descriptor> --expect-descriptor-sha256 <sha>",
+   "pass_receipt": "Product binding receipt BOUND; exports re-hashed.",
+   "refusal_codes": [
+    "DESCRIPTOR_PIN_MISMATCH",
+    "DESCRIPTOR_STALE",
+    "INSTALLED_MANIFEST_CHANGED",
+    "SERVER_PRODUCT_BINDING_UNDECLARED",
+    "SERVER_PRODUCT_BINDING_UNVERIFIED"
+   ],
+   "owner": "CLI / product owner",
+   "stop_rule": "Binding refused stops.",
+   "product_inputs": [
+    "owner descriptor"
+   ],
+   "module_step": "product_binding",
+   "module": "native/hex/adapter/install_steps/step06_product_binding.py"
+  },
+  {
+   "step": 7,
+   "name": "Settings",
+   "purpose": "Every setting comes from an owner-approved source and compiles against verified receipts.",
+   "tool": "product owner compiler (e.g. SAM_LAW compile-runtime-config-input.mjs) with the dependency receipt root",
+   "pass_receipt": "VERIFIED_RUNTIME_CONFIG_INPUT; selected profile path equals the declared path; output pinned by sha256 with its profile, release generation and grants.",
+   "refusal_codes": [
+    "SAMLAW_DEPENDENCY_RECEIPT_VERIFY_FAILED",
+    "SAMLAW_SELECTED_PROFILE_OUTPUT_MISMATCH",
+    "VERIFIED_RUNTIME_CONFIG_INPUT",
+    "PROFILE_RELEASE_GENERATION_REQUIRED"
+   ],
+   "owner": "product owner + data owners",
+   "stop_rule": "Test or rehearsal paths are never install values. An old settings file never counts. Never read another service's private settings to fill values.",
+   "product_inputs": [
+    "owner-approved values for each required setting"
+   ],
+   "module_step": "settings",
+   "module": "inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)"
+  },
+  {
+   "step": 8,
+   "name": "Service",
+   "purpose": "The service, its port, its registration and anything it replaces are all accounted for.",
+   "tool": "HEX server plan (server_profile.prepare_server_package)",
+   "pass_receipt": "Readiness rows VERIFIED: service_profile, service_registration, predecessor (if any), runtime_config for every required settings file.",
+   "refusal_codes": [
+    "SERVER_SERVICE_PROFILE_UNRESOLVED",
+    "SERVER_SERVICE_PROFILE_MISMATCH",
+    "SERVER_SERVICE_PORT_RESERVED",
+    "SERVER_PROBE_PORT_OCCUPIED",
+    "SERVER_UNIT_REGISTRATION_OCCUPIED",
+    "SERVER_PREDECESSOR_NOT_OBSERVED",
+    "SERVER_APPLICATION_ROOT_ENV_CONFLICT",
+    "SERVER_APPLICATION_ROOT_ENV_IN_USE",
+    "SERVER_RUNTIME_CONFIG_UNRESOLVED",
+    "SERVER_RUNTIME_CONFIG_INPUT_PIN_MISMATCH",
+    "SERVER_RUNTIME_CONFIG_PROFILE_REFUSED"
+   ],
+   "owner": "HEX",
+   "stop_rule": "Reserved ports are never used. An occupied port needs a named predecessor. An existing settings file is replaced only when its exact bytes are pinned and no loaded unit uses it.",
+   "product_inputs": [
+    "approved service profile",
+    "reserved ports",
+    "predecessor unit",
+    "application-root bridge key"
+   ],
+   "module_step": "service",
+   "module": "inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)"
+  },
+  {
+   "step": 9,
+   "name": "Data authority",
+   "purpose": "Every store the product opens is bound to the approved provider for that data.",
+   "tool": "Product startup check (its required-store list) read against the approved topology",
+   "pass_receipt": "Each required store is the approved provider binding, or NOT_APPLICABLE with a reason.",
+   "refusal_codes": [
+    "SERVER_DATA_AUTHORITY_UNDECLARED",
+    "SERVER_DATA_AUTHORITY_STORE_INCOMPLETE",
+    "SERVER_DATA_AUTHORITY_LOCAL_STORE_FORBIDDEN",
+    "SERVER_DATA_AUTHORITY_BINDING_MISSING"
+   ],
+   "owner": "data owners (DataForge, Ward, Identity) + product owner",
+   "stop_rule": "If the product requires a local database where the approved topology routes that data elsewhere, stop: no placeholder store, no second authoritative store, no protected database opened.",
+   "product_inputs": [
+    "approved topology",
+    "approved store bindings"
+   ],
+   "module_step": "data_authority",
+   "module": "native/hex/adapter/install_steps/step09_data_authority.py"
+  },
+  {
+   "step": 10,
+   "name": "Runtime check and rollback",
+   "purpose": "What proves it is running, and how it is undone, are planned before approval.",
+   "tool": "HEX server plan (runtime_check row) + Installer rollback",
+   "pass_receipt": "runtime_check PLANNED with health probe, generation readback and product-specific proof; rollback proven in isolation.",
+   "refusal_codes": [
+    "SERVER_INSTALL_WITHHELD"
+   ],
+   "owner": "HEX / Installer",
+   "stop_rule": "A planned check counts as planned, not passed.",
+   "product_inputs": [
+    "health URL",
+    "expected generation",
+    "product proof (e.g. sign-in callback, fresh render)"
+   ],
+   "module_step": "runtime_check_and_rollback",
+   "module": "inline in native/hex/adapter/server_profile_core.py (rows tagged with this step)"
+  }
+ ],
+ "gate": {
+  "step": 9.5,
+  "name": "Install approval",
+  "purpose": "One approval for one exact plan.",
+  "tool": "HEX server plan (readiness, first_red, install_ready)",
+  "pass_receipt": "Every requirement VERIFIED or NOT_APPLICABLE with a reason; first_red null; install_ready true; plan digest recorded with the approval.",
+  "refusal_codes": [
+   "SERVER_INSTALL_WITHHELD",
+   "SERVER_STEP_CHECK_FAILED",
+   "SERVER_STEP_INPUT_MISSING",
+   "SERVER_STEP_NOT_ACCOUNTED"
+  ],
+  "owner": "product owner approves",
+  "stop_rule": "Any UNRESOLVED requirement withholds Install regardless of how many others verified. The approval names the exact plan, not a staging attempt.",
+  "product_inputs": []
+ },
+ "execute": [
+  {
+   "order": 10,
+   "action": "Re-prepare and compare",
+   "detail": "Apply re-prepares the plan and refuses if anything changed since review.",
+   "codes": [
+    "SERVER_INSTALL_WITHHELD"
+   ]
+  },
+  {
+   "order": 9,
+   "action": "Install files",
+   "detail": "Installer apply with receipt; application root passed explicitly.",
+   "codes": []
+  },
+  {
+   "order": 8,
+   "action": "Register unit",
+   "detail": "One link to the versioned unit, read back.",
+   "codes": [
+    "SERVER_UNIT_REGISTRATION_READBACK_FAILED"
+   ]
+  },
+  {
+   "order": 7,
+   "action": "Write settings",
+   "detail": "Bridge file and owner settings through the Installer, read back; prior bytes kept for rollback.",
+   "codes": [
+    "SERVER_APPLICATION_ROOT_ENV_CHANGED_SINCE_REVIEW",
+    "SERVER_RUNTIME_CONFIG_READBACK_MISMATCH"
+   ]
+  },
+  {
+   "order": 6,
+   "action": "Reload service manager",
+   "detail": "systemctl --user daemon-reload through the user manager.",
+   "codes": [
+    "SYSTEMD_USER_DAEMON_RELOAD_FAILED"
+   ]
+  },
+  {
+   "order": 5,
+   "action": "Stop predecessor",
+   "detail": "Only the declared predecessor, with stopped readback.",
+   "codes": [
+    "SERVER_PREDECESSOR_STOP_FAILED"
+   ]
+  },
+  {
+   "order": 4,
+   "action": "Start service",
+   "detail": "Start, active readback.",
+   "codes": []
+  },
+  {
+   "order": 3,
+   "action": "Probe health",
+   "detail": "Required probe must pass.",
+   "codes": []
+  },
+  {
+   "order": 2,
+   "action": "Product proof",
+   "detail": "Generation readback, provider bindings, product-specific proof (e.g. registered callback reaches it).",
+   "codes": []
+  },
+  {
+   "order": 1,
+   "action": "Record and return",
+   "detail": "Receipt of what actually happened, returned to the original Work.",
+   "codes": []
+  }
+ ],
+ "rollback": {
+  "trigger": "Any failure at any execute step.",
+  "actions": [
+   "stop new service",
+   "roll back files",
+   "remove registration link",
+   "restore settings files to exact prior bytes",
+   "reload",
+   "start predecessor with active readback"
+  ],
+  "codes": [
+   "SERVER_PREDECESSOR_RESTORE_FAILED",
+   "SERVER_PREDECESSOR_RESTORE_READBACK_FAILED"
+  ],
+  "note": "Those two codes are urgent: the old service may not be running."
+ }
+}

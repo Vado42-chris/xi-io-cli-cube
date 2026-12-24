@@ -15,6 +15,7 @@ from xiio_installer.transaction import plan_install, apply_install, rollback
 from xiio_installer.dependency_receipt_verification import verify_dependency_binding_receipt
 import permission_profile
 import service_profile
+import install_steps
 
 SCHEMA='xiio.hex.server-package/v1'
 PLAN_SCHEMA='xiio.hex.server-package-plan/v1'
@@ -333,7 +334,14 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
   # Settings rows sit before runtime_check; any unresolved one withholds Install.
   at=next((i for i,r in enumerate(readiness) if r['requirement']=='runtime_check'),len(readiness))
   readiness[at:at]=cfg
-  first_red=next((r.get('code') for r in readiness if r['state']=='UNRESOLVED'),None)
+ # The ten install steps: inline rows are tagged with their step; steps with no inline
+ # check run their own module, loaded only now. Missing step input is UNRESOLVED.
+ install_steps.tag_inline(readiness)
+ rt=approved_runtime if isinstance(approved_runtime,dict) else {}
+ at=next((i for i,r in enumerate(readiness) if r['requirement']=='runtime_check'),len(readiness))
+ readiness[at:at]=install_steps.step_rows(rt.get('steps') or {},{'home':home,'app_root':app_root})
+ steps=install_steps.step_summary(readiness)
+ first_red=next((r.get('code') for r in readiness if r['state']=='UNRESOLVED'),None)
  return {
   'schema':PLAN_SCHEMA,
   'package_id':doc['package_id'],'version':doc['version'],'source_ref':doc.get('source_ref'),
@@ -341,7 +349,7 @@ def _prepare_loaded_server_package(pkg,home,permissions,approved_runtime=None):
   'installer_identity':_manifest_identity(manifest),
   'services':doc['services'],'file_plan':plan,
   'payload_files':len(plan),'effect_authorized':False,
-  'readiness':readiness,'install_ready':first_red is None,
+  'readiness':readiness,'steps':steps,'install_ready':first_red is None,
   'first_red':first_red,
   'hard':['PACKAGE_PRESENT!=INSTALLED','INSTALL_PLAN!=INSTALL_APPLY',
           'START_ALLOWED!=START_APPROVED','CENTRAL_REQUEST!=LOCAL_AUTHORITY',
