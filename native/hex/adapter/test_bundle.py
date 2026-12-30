@@ -820,7 +820,17 @@ class BundleTests(unittest.TestCase):
     def test_shared_installer_source_blob_is_exact_not_a_second_kernel(self):
         source = (HERE / "kernel/xiio_installer/transaction.py").read_bytes()
         blob = hashlib.sha1(b"blob " + str(len(source)).encode() + b"\0" + source).hexdigest()
-        self.assertEqual(blob, "50258c0eb0f16d3a1f8849fc6b6e2591c3ff94ce")
+        # The accepted source-adoption manifest owns the immutable kernel pin.
+        # Do not embed a second generation literal in the bundle fixture.
+        adoption = json.loads((HERE.parent / "SOURCE-ADOPTION.json").read_text())
+        kernel = adoption["kernel"]
+        self.assertEqual(kernel["repository"], "Vado42-chris/xi-io_installer")
+        self.assertEqual(kernel["acceptance_state"], "ACCEPTED_MAIN")
+        self.assertEqual(kernel["accepted_generation_history"][-1]["merge_ref"], kernel["ref"])
+        self.assertEqual(kernel["accepted_generation_history"][-1]["status"], "CURRENT_ACCEPTED_MAIN")
+        expected = kernel["files_unchanged_git_blob"]["transaction.py"]
+        self.assertRegex(expected, r"^[0-9a-f]{40}$")
+        self.assertEqual(blob, expected)
 
     def test_qualify_entire_bundle_before_first_download_or_install(self):
         f = self.fixture()
